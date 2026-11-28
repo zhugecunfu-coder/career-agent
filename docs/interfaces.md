@@ -1,0 +1,87 @@
+# 接口与工作流
+
+这份草案供 A、B、C、D、E 联调。`CareerWorkflow` 持有本次会话已确认的档案、最新一次有效搜索结果、当前岗位和待回答的问题。已选岗位、材料及证据快照、投递记录写入本地 SQLite。
+
+```mermaid
+flowchart LR
+    E[交互入口 E] --> A[工作流 A]
+    A -->|确认档案和偏好| B[岗位匹配 B]
+    B -->|岗位结果、匹配理由和缺口| A
+    A -->|确认档案和所选岗位| C[材料生成 C]
+    A -->|确认档案、所选岗位和答案| D[面试 D]
+    C -->|草稿和事实编号| A
+    D -->|问题、来源和反馈| A
+    A -->|已选岗位、材料快照和投递状态| DB[(SQLite)]
+```
+
+## 工具规格
+
+| 调用方 | 接口 | 输入 | 输出 | 使用范围与失败处理 |
+| --- | --- | --- | --- | --- |
+| E → A | `confirm_profile` | `ConfirmedProfile` | 已确认档案 | 校验候选人 ID、岗位和地点偏好，以及具有唯一编号和简历原文的事实。相同档案可恢复上次选岗。档案内容或偏好变更后需重新选岗。 |
+| A → B | `JobMatcher.search` | `ConfirmedProfile` | `tuple[JobMatch, ...]` | `Job` 带稳定 ID、公司、职位、地点、完整 JD、原始链接。结果还带匹配理由、缺口与未知字段。空元组表示没有匹配结果。搜索失败时保留上一次有效结果。 |
+| E → A | `select_job`、`selected_job` | 选岗时提供当前搜索结果里的 `job_id` | 当前 `Job` | 选岗写入 SQLite，C 和 D 使用该岗位的 JD。换岗会结束上一岗位的待回答问题。`selected_job` 供界面读取当前岗位，未选时为 `None`。 |
+| A → C | `MaterialsAdapter.generate` | `TargetContext(profile, job)` | `MaterialDraft` | 输出 `job_id`、简历、求职信和待确认事项。每个 `DraftLine` 的 `fact_ids` 引用已确认的事实。问候语、署名等版式由呈现层添加。岗位不一致、内容为空或证据引用无效时提示重试。 |
+| A → D | `InterviewAdapter.question` | `TargetContext` | `InterviewPrompt` | 输出 `job_id`、问题和来源类型。`company_source` 需要原始链接，`general` 的链接为 `null`。岗位或来源字段不符时提示重试。 |
+| A → D | `InterviewAdapter.assess` | `TargetContext`、当前题、回答 | `InterviewAssessment` | 输出反馈和可选追问。A 将原题、回答和反馈组装为 `InterviewTurn`。追问作为下一道通用题。反馈失败时，当前题可继续回答。 |
+| E → A | `track_application`、`history` | 投递状态和可选跟进日期 | `ApplicationRecord`、历史记录 | 工作流从当前上下文取候选人和岗位 ID。同一候选人的同一岗位更新同一记录。材料历史保留生成时的 JD 和事实原文。 |
+
+`JobPreferences.minimum_monthly_salary_sgd` 以新币月薪表示，`needs_visa_sponsorship` 表示求职者是否需要签证担保。`null` 表示未提供偏好。职位的未知字段使用 `JobMatch.unknown_fields`，样例中的薪资和担保均为未知。岗位 ID 由 B 保持稳定，事实 ID 在同一档案内唯一。
+
+适配器通过 `TimeoutError` 报告超时，通过 `AdapterError` 报告无法解析或无法使用的响应。工作流将这两类错误转换为可展示的 `WorkflowError`，并在保存前校验返回结构及关联 ID。真实适配器需要为外部请求设置超时。首版验证证据编号是否有效，逐行核验改写后的事实语义由后续材料审核和课程评估完成。
+
+## 共用输入输出样例
+
+在仓库根目录运行 `uv run --locked --offline --no-cache python -m career_agent demo`。输出由实际工作流产生，主要字段如下。
+
+| JSON 字段 | 交接样例 |
+| --- | --- |
+| `cv_text`、`target_context.profile` | 合成简历原文、候选人 `demo-candidate` 的已确认档案、事实 `F01` 和 `F02` 及偏好。 |
+| `job_matches[0]` | B 返回 `demo-sg-retail-001` 的完整 JD、链接、匹配理由、缺口与未知字段。`job_matches[1]` 是用于换岗的第二条岗位。 |
+| `target_context` | A 传给 C 和 D 的同一份 `ConfirmedProfile` 与 `Job`。 |
+| `saved_material` | C 的输出经 A 验证后保存，`draft.resume[0].fact_ids` 引用 `F01`，`evidence` 保存该事实的原文，`review_status` 为 `pending_review`。 |
+| `interview_turn` | D 的问题带相同的岗位 ID，`source_kind` 为 `general`，输出含用户回答、反馈和追问。 |
+| `application` | E 请求保存的状态与跟进日期，A 将它关联 `demo-sg-retail-001`。日期在 JSON 中使用 `YYYY-MM-DD`。 |
+
+## 接入组员实现
+
+在仓库根目录准备一个可导入模块，例如 `team_adapters.py`，从组员的代码中导入实例。以下用 B 的模块举例，模块名和实现由组员交付时确认。
+
+```python
+from team_job_search import matcher
+```
+
+`matcher`、`materials` 和 `interviews` 分别是满足 B、C、D 接口的实例。可以逐个导出，未导出的模块使用内置样例。使用自定义档案时必须导出 `matcher`。B 的 `search` 会收到用户确认后的完整偏好，匹配规则和数据源由 B 的实现决定。若 C 或 D 尚未接入，材料样例会引用一条已确认事实，面试样例会生成标为 `general` 的固定问法，便于试走流程。
+
+用 `--profile` 加载符合 `ConfirmedProfile` 字段的 JSON。样例如下，真实档案可放在仓库外。命令行会展示这些事实、简历原文和求职偏好，等待用户确认。
+
+```json
+{
+  "candidate_id": "integration-example",
+  "facts": [
+    {
+      "fact_id": "F01",
+      "text": "Prepared weekly SQL reports.",
+      "source_excerpt": "Prepared weekly SQL reports for a class project."
+    }
+  ],
+  "preferences": {
+    "role": "Data Analyst",
+    "location": "Singapore",
+    "minimum_monthly_salary_sgd": 3500,
+    "needs_visa_sponsorship": null
+  }
+}
+```
+
+```powershell
+uv run --locked --offline --no-cache python -m career_agent --integration team_adapters --profile "C:\path\to\profile.json"
+```
+
+选岗后，工作流保存当前岗位的快照。同一份档案可在重启后恢复岗位，后续材料、面试和投递都使用这个岗位。需要采用重新搜索得到的最新 JD 时，明确选择该岗位。
+
+E 调用 `CareerWorkflow` 表示确认、换岗、提交回答与保存投递等用户动作。F 可以用样例字段准备评估输入与结果表，然后用独立的留出数据运行正式评估。
+
+- [共享契约与数据类型](../career_agent/contracts.py)
+- [样例适配器](../career_agent/demo_adapters.py)
+- [交互入口](../career_agent/__main__.py)

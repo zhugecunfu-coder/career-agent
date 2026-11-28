@@ -1,0 +1,111 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+TEAM_MODULE = """
+from career_agent.contracts import (
+    DraftLine, InterviewAssessment, InterviewPrompt, Job, JobMatch,
+    MaterialDraft, QuestionSource,
+)
+
+JOB = Job("test-sg-analyst", "Test employer", "Analyst", "Singapore",
+          "Maintain SQL reports.", "https://example.com/test-sg-analyst")
+
+class Matcher:
+    def search(self, profile):
+        prefs = profile.preferences
+        assert (prefs.role, prefs.location, prefs.minimum_monthly_salary_sgd,
+                prefs.needs_visa_sponsorship) == ("Analyst", "Singapore", 4200, False)
+        return (JobMatch(JOB, ("SQL experience from TEST01",), (), ("salary",)),)
+
+class Materials:
+    def generate(self, context):
+        assert context.job == JOB
+        fact = context.profile.facts[0]
+        line = DraftLine(fact.text, (fact.fact_id,))
+        return MaterialDraft(JOB.job_id, (line,), (line,))
+
+class Interviews:
+    def question(self, context):
+        assert context.job == JOB
+        return InterviewPrompt(JOB.job_id, "How did you verify the reports?", QuestionSource.GENERAL)
+
+    def assess(self, context, prompt, answer):
+        assert prompt.job_id == JOB.job_id == context.job.job_id
+        return InterviewAssessment(f"Feedback on: {answer}")
+
+matcher = Matcher()
+"""
+
+
+class IntegrationCliTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.profile = self.directory / "profile.json"
+        self.profile.write_text(json.dumps({
+            "candidate_id": "integration-test",
+            "facts": [{
+                "fact_id": "TEST01",
+                "text": "Wrote SQL reports for a class project.",
+                "source_excerpt": "Wrote and checked the SQL reports in my class project.",
+            }],
+            "preferences": {
+                "role": "Analyst", "location": "Singapore", "minimum_monthly_salary_sgd": 4200,
+                "needs_visa_sponsorship": False,
+            },
+        }), encoding="utf-8")
+
+    def run_cli(self, commands: str, integration: str | None = None) -> subprocess.CompletedProcess:
+        args = [sys.executable, "-m", "career_agent", "--profile", str(self.profile),
+                "--db", str(self.directory / "career.sqlite3")]
+        if integration:
+            args.extend(("--integration", integration))
+        return subprocess.run(
+            args, input=commands, capture_output=True, encoding="utf-8", timeout=15,
+            env={**os.environ, "PYTHONPATH": str(self.directory), "PYTHONIOENCODING": "utf-8"},
+        )
+
+    def test_custom_matcher_can_join_sample_materials_and_interview(self) -> None:
+        (self.directory / "team_module.py").write_text(TEAM_MODULE, encoding="utf-8")
+        result = self.run_cli(
+            "y\nsearch\nselect\ntest-sg-analyst\nmaterials\ninterview\nquit\n", "team_module"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Search: Matcher", result.stdout)
+        self.assertIn("Materials: sample", result.stdout)
+        self.assertIn("TEST01", result.stdout)
+        self.assertIn("prepares you for Analyst? [general]", result.stdout)
+
+    def test_custom_modules_receive_the_same_selected_job_after_restart(self) -> None:
+        source = TEAM_MODULE + "\nmaterials = Materials()\ninterviews = Interviews()\n"
+        (self.directory / "team_module.py").write_text(source, encoding="utf-8")
+        first = self.run_cli("y\nsearch\nselect\ntest-sg-analyst\nquit\n", "team_module")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn("Selected Analyst at Test employer (test-sg-analyst)", first.stdout)
+
+        resumed = self.run_cli(
+            "y\nmaterials\ninterview\nanswer\nI checked the totals.\n"
+            "track\napplied\n2026-12-02\nhistory\nquit\n", "team_module",
+        )
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertIn("Restored Analyst at Test employer (test-sg-analyst)", resumed.stdout)
+        self.assertIn("Feedback on: I checked the totals.", resumed.stdout)
+        self.assertIn('"fact_id": "TEST01"', resumed.stdout)
+        self.assertIn('"follow_up_on": "2026-12-02"', resumed.stdout)
+        self.assertIn('"job_id": "test-sg-analyst"', resumed.stdout)
+
+    def test_reports_incompatible_profile_and_adapter_configuration(self) -> None:
+        result = self.run_cli("")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("A custom profile requires", result.stderr)
+        self.assertFalse((self.directory / "career.sqlite3").exists())
+
+        self.profile.write_text("{invalid json", encoding="utf-8")
+        result = self.run_cli("", "team_module")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Cannot read profile JSON", result.stderr)

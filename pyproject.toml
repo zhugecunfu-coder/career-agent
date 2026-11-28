@@ -1,0 +1,9 @@
+[project]
+name = "career-agent"
+version = "0.1.0"
+description = "SC6117 Career Agent integration prototype"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.uv]
+package = false
