@@ -4,18 +4,22 @@ import argparse
 import json
 import sqlite3
 from contextlib import closing
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import date
 from pathlib import Path
 
-from .contracts import ApplicationStatus, ConfirmedProfile, TargetContext
+from .contracts import ApplicationStatus, ConfirmedProfile, DraftLine, MaterialDraft, ReviewStatus, TargetContext
 from .demo_adapters import DEMO_CV, DEMO_PROFILE, DemoInterviews, DemoJobMatcher, DemoMaterials
 from .integration import IntegrationError, load_adapters, read_profile
 from .storage import SQLiteHistory
 from .workflow import CareerWorkflow, WorkflowError
 
 
-COMMANDS = "Commands: search, select, materials, interview, answer, track, history, quit"
+COMMANDS = (
+    "Commands: search, select <job-id>, materials, review <material-id>, edit <material-id>, "
+    "interview, interview restart, answer <text>, track, history, quit"
+)
+ANSWER_HINT = "Use answer <text> or enter answer to open an answer prompt."
 
 
 def _print_json(data: object) -> None:
@@ -58,6 +62,111 @@ def _print_matches(workflow: CareerWorkflow) -> None:
         print(f"Matches: {', '.join(match.match_reasons)}")
         print(f"Gaps: {', '.join(match.gaps) or 'None recorded'}")
         print(f"Unknown: {', '.join(match.unknown_fields) or 'None recorded'}")
+    if matches:
+        print(f"Choose a result with select <job-id>, e.g. select {matches[0].job.job_id}.")
+
+
+def _read_material_id(argument: str) -> int:
+    try:
+        return int(argument or input("Material ID from materials or history: "))
+    except ValueError as error:
+        raise WorkflowError("Enter a valid material ID from materials or history.") from error
+
+
+def _review(workflow: CareerWorkflow, argument: str) -> None:
+    material_id = _read_material_id(argument)
+    _print_json(workflow.saved_material(material_id))
+    choices = {"approve": ReviewStatus.APPROVED, "changes": ReviewStatus.CHANGES_REQUESTED}
+    decision = input("Review decision (approve, changes, Enter to cancel): ").strip().lower()
+    if decision == "":
+        return
+    if decision not in choices:
+        raise WorkflowError("Enter approve or changes, or press Enter to cancel.")
+    note = input("What should change? (Enter to skip): ") if decision == "changes" else None
+    status = workflow.review_material(material_id, choices[decision], note=note)
+    print(f"Material {material_id} saved as {status}.")
+    if status is ReviewStatus.CHANGES_REQUESTED:
+        print(f"Use edit {material_id} to save a revised draft for review.")
+
+
+def _edit_line(lines: list[DraftLine]) -> None:
+    for number, line in enumerate(lines, start=1):
+        print(f"{number}. {line.text} [{', '.join(line.fact_ids)}]")
+    choice = input(f"Line number ({len(lines) + 1} to add, Enter to go back): ").strip()
+    if not choice:
+        return
+    try:
+        index = int(choice) - 1
+    except ValueError as error:
+        raise WorkflowError("Enter a listed line number.") from error
+    if not 0 <= index <= len(lines):
+        raise WorkflowError("Enter a listed line number.")
+    existing = lines[index] if index < len(lines) else DraftLine("", ())
+    text = input("New text (Enter to keep, /delete to remove): ").strip()
+    if text == "/delete":
+        if index == len(lines):
+            raise WorkflowError("Select an existing line to remove it.")
+        del lines[index]
+        return
+    text = text or existing.text
+    if not text:
+        raise WorkflowError("Enter text for the new line.")
+    evidence = input("Fact IDs (comma separated, Enter to keep): ").strip()
+    fact_ids = tuple(item.strip() for item in evidence.split(",")) if evidence else existing.fact_ids
+    lines[index:index + 1] = [DraftLine(text, fact_ids)]
+
+
+def _edit_material(workflow: CareerWorkflow, profile: ConfirmedProfile, argument: str) -> None:
+    material_id = _read_material_id(argument)
+    record = workflow.saved_material(material_id)
+    draft = record["draft"]
+    original = MaterialDraft(
+        job_id=draft["job_id"],
+        resume=tuple(DraftLine(line["text"], tuple(line["fact_ids"])) for line in draft["resume"]),
+        cover_letter=tuple(DraftLine(line["text"], tuple(line["fact_ids"])) for line in draft["cover_letter"]),
+        pending_items=tuple(draft["pending_items"]),
+    )
+    sections = {"resume": list(original.resume), "cover": list(original.cover_letter)}
+    print(f"Editing material {material_id} for {record['job']['title']} ({original.job_id}).")
+    if record["review_note"]:
+        print(f"Review note: {record['review_note']}")
+    fact_sources = {fact.fact_id: fact.source_excerpt for fact in profile.facts}
+    fact_sources.update((fact["fact_id"], fact["source_excerpt"]) for fact in record["evidence"])
+    for fact_id, source in fact_sources.items():
+        print(f"{fact_id}: {source}")
+    while True:
+        action = input("Edit (resume, cover, save, cancel): ").strip().lower()
+        try:
+            if action in ("cancel", ""):
+                return
+            if action in sections:
+                _edit_line(sections[action])
+                continue
+            if action != "save":
+                raise WorkflowError("Choose resume, cover, save, or cancel.")
+            draft = replace(original, resume=tuple(sections["resume"]), cover_letter=tuple(sections["cover"]))
+            if draft == original:
+                raise WorkflowError("Make a change before saving a revision.")
+            saved = workflow.revise_material(material_id, draft)
+        except (WorkflowError, sqlite3.Error) as error:
+            print(error)
+            continue
+        print(f"Material {saved.material_id} saved as {saved.review_status}. Use review {saved.material_id}.")
+        return
+
+
+def _answer(workflow: CareerWorkflow, argument: str) -> None:
+    if workflow.pending_interview_question is None:
+        raise WorkflowError("Start an interview with interview before answering.")
+    assessment = workflow.answer_interview(argument or input("Your answer: ")).assessment
+    print(f"Feedback: {assessment.feedback}")
+    if assessment.reference_answer is not None:
+        print(f"Reference answer: {assessment.reference_answer}")
+    if assessment.follow_up is not None:
+        print(f"Follow-up: {assessment.follow_up} [general]")
+        print(ANSWER_HINT)
+    else:
+        print("Interview complete.")
 
 
 def _track(workflow: CareerWorkflow) -> None:
@@ -104,36 +213,54 @@ def _interactive(workflow: CareerWorkflow, profile: ConfirmedProfile, *, show_de
     print(COMMANDS)
     while True:
         try:
-            match input("\ncareer-agent> ").strip().lower():
-                case "search":
+            parts = input("\ncareer-agent> ").strip().split(maxsplit=1)
+            if not parts:
+                continue
+            command = parts[0].lower()
+            argument = parts[1] if len(parts) == 2 else ""
+            match command:
+                case "search" if not argument:
                     _print_matches(workflow)
                 case "select":
-                    job = workflow.select_job(input("Job ID: ").strip())
+                    previous_question = workflow.pending_interview_question
+                    job = workflow.select_job(argument or input("Job ID: ").strip())
                     print(f"Selected {job.title} at {job.company} ({job.job_id}).")
-                case "materials":
-                    _print_json(asdict(workflow.generate_materials()))
-                case "interview":
-                    prompt = workflow.start_interview()
+                    if previous_question is not None and workflow.pending_interview_question is None:
+                        print("The previous interview has ended. Use interview to start a new round.")
+                case "materials" if not argument:
+                    material = workflow.generate_materials()
+                    _print_json(asdict(material))
+                    print(f"Use review {material.material_id} to review this draft.")
+                case "review":
+                    _review(workflow, argument)
+                case "edit":
+                    _edit_material(workflow, profile, argument)
+                case "interview" if argument.lower() in ("", "restart"):
+                    had_pending_question = workflow.pending_interview_question is not None
+                    restart = bool(argument)
+                    prompt = workflow.start_interview(restart=restart)
+                    if had_pending_question:
+                        message = (
+                            "Interview restarted." if restart else
+                            "Interview in progress. Use interview restart to start a new round."
+                        )
+                        print(message)
                     print(f"{prompt.question} [{prompt.source_kind}]")
                     if prompt.source_url:
                         print(prompt.source_url)
+                    print(ANSWER_HINT)
                 case "answer":
-                    turn = workflow.answer_interview(input("Your answer: "))
-                    assessment = turn.assessment
-                    print(f"Feedback: {assessment.feedback}")
-                    if assessment.reference_answer is not None:
-                        print(f"Reference answer: {assessment.reference_answer}")
-                    if assessment.follow_up is not None:
-                        print(f"Follow-up: {assessment.follow_up} [general]")
-                    else:
-                        print("Interview complete.")
-                case "track":
+                    _answer(workflow, argument)
+                case "track" if not argument:
                     _track(workflow)
-                case "history":
+                case "history" if not argument:
                     _print_json(workflow.history())
-                case "quit":
+                case "quit" if not argument:
                     return
                 case _:
+                    print("Unrecognized command or arguments.")
+                    if workflow.pending_interview_question is not None:
+                        print(ANSWER_HINT)
                     print(COMMANDS)
         except WorkflowError as error:
             print(error)

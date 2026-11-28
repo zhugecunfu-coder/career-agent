@@ -73,8 +73,8 @@ class IntegrationCliTest(unittest.TestCase):
     def test_interview_shows_reference_answers_before_follow_up_and_completion(self) -> None:
         result = subprocess.run(
             [sys.executable, "-m", "career_agent", "--db", ":memory:"],
-            input="y\nsearch\nselect\ndemo-sg-retail-001\ninterview\nanswer\nI don't know\n"
-            "answer\nI'd check for duplicate sales rows.\nquit\n",
+            input="y\nsearch\nselect demo-sg-retail-001\ninterview\nanswer I don't know\n"
+            "interview\nanswer I'd check for duplicate sales rows.\nquit\n",
             capture_output=True, encoding="utf-8", timeout=15,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -85,12 +85,52 @@ class IntegrationCliTest(unittest.TestCase):
         )
         self.assertRegex(
             result.stdout,
-            r"Feedback: Explain what you would do[^\n]*\n"
+            r"Feedback: For duplicates, name the key[^\n]*\n"
             r"Reference answer: I'd first check whether a join duplicated[^\n]*\nInterview complete\.",
         )
+        self.assertRegex(result.stdout, r"Interview in progress[^\n]*\nWhat data quality issue")
         self.assertEqual(result.stdout.count("Reference answer:"), 2)
         self.assertEqual(result.stdout.count("Follow-up:"), 1)
         self.assertEqual(result.stdout.count("Interview complete."), 1)
+
+    def test_review_displays_saved_draft_and_records_user_decision(self) -> None:
+        result = subprocess.run(
+            [sys.executable, "-m", "career_agent", "--db", ":memory:"],
+            input="y\nsearch\nselect demo-sg-retail-001\nmaterials\nreview 1\n\n"
+            "review 1\napprove\nhistory\nquit\n",
+            capture_output=True, encoding="utf-8", timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count('"review_status": "pending_review"'), 3)
+        self.assertIn("Material 1 saved as approved.", result.stdout)
+        self.assertIn('"review_status": "approved"', result.stdout)
+
+    def test_switch_and_revise_previous_jobs_draft(self) -> None:
+        result = subprocess.run(
+            [sys.executable, "-m", "career_agent", "--db", ":memory:"],
+            input="y\nsearch\nselect demo-sg-retail-001\nmaterials\ninterview\n"
+            "select demo-sg-retail-001\nselect demo-sg-ops-002\n"
+            "review 1\nchanges\nClarify the SQL project.\n"
+            "edit 1\nresume\n1\nBuilt a SQL dashboard for a class project.\n\nsave\n"
+            "review 2\napprove\nhistory\nquit\n",
+            capture_output=True, encoding="utf-8", timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("The previous interview has ended."), 1)
+        self.assertRegex(
+            result.stdout, r"Selected Junior Operations Data Analyst[^\n]*\nThe previous interview has ended",
+        )
+        self.assertIn("Review note: Clarify the SQL project.", result.stdout)
+        self.assertIn("Material 2 saved as pending_review. Use review 2.", result.stdout)
+        self.assertIn("Material 2 saved as approved.", result.stdout)
+        history_start = result.stdout.index('{\n  "materials":')
+        history, _ = json.JSONDecoder().raw_decode(result.stdout[history_start:])
+        original, revised = history["materials"]
+        self.assertEqual(original["review_status"], "changes_requested")
+        self.assertEqual(original["review_note"], "Clarify the SQL project.")
+        self.assertEqual(revised["revision_of"], original["material_id"])
+        self.assertEqual(revised["job"], original["job"])
+        self.assertEqual(revised["draft"]["resume"][0]["text"], "Built a SQL dashboard for a class project.")
 
     def test_custom_matcher_can_join_sample_materials_and_interview(self) -> None:
         (self.directory / "team_module.py").write_text(TEAM_MODULE, encoding="utf-8")

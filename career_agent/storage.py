@@ -16,6 +16,13 @@ from .contracts import (
 )
 
 
+_MATERIAL_QUERY = """
+    SELECT m.material_id, m.job_json, m.draft_json, m.evidence_json,
+           m.review_status, d.revision_of, d.review_note
+    FROM materials AS m LEFT JOIN material_details AS d USING (material_id)
+"""
+
+
 class SQLiteHistory:
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection
@@ -28,6 +35,13 @@ class SQLiteHistory:
                     draft_json TEXT NOT NULL,
                     evidence_json TEXT NOT NULL,
                     review_status TEXT NOT NULL
+                )
+            """)
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS material_details (
+                    material_id INTEGER PRIMARY KEY REFERENCES materials(material_id),
+                    revision_of INTEGER REFERENCES materials(material_id),
+                    review_note TEXT
                 )
             """)
             connection.execute("""
@@ -72,7 +86,7 @@ class SQLiteHistory:
 
     def save_material(
         self, candidate_id: str, job: Job, draft: MaterialDraft,
-        evidence: tuple[CandidateFact, ...],
+        evidence: tuple[CandidateFact, ...], *, revision_of: int | None = None,
     ) -> SavedMaterial:
         status = ReviewStatus.PENDING
         with self._connection:
@@ -93,7 +107,52 @@ class SQLiteHistory:
                 ),
             )
             (material_id,) = result.fetchone()
-        return SavedMaterial(material_id, job, draft, evidence, status)
+            if revision_of is not None:
+                self._connection.execute(
+                    "INSERT INTO material_details (material_id, revision_of) VALUES (?, ?)",
+                    (material_id, revision_of),
+                )
+        return SavedMaterial(material_id, job, draft, evidence, status, revision_of=revision_of)
+
+    def material(self, candidate_id: str, material_id: int) -> dict | None:
+        row = self._connection.execute(
+            _MATERIAL_QUERY + " WHERE m.candidate_id = ? AND m.material_id = ?",
+            (candidate_id, material_id),
+        ).fetchone()
+        return None if row is None else self._material_record(row)
+
+    def update_material_review(
+        self, candidate_id: str, material_id: int, status: ReviewStatus, *, note: str | None = None,
+    ) -> bool:
+        with self._connection:
+            result = self._connection.execute(
+                "UPDATE materials SET review_status = ? WHERE candidate_id = ? AND material_id = ?",
+                (status, candidate_id, material_id),
+            )
+            if result.rowcount != 1:
+                return False
+            if note is not None:
+                self._connection.execute(
+                    """
+                    INSERT INTO material_details (material_id, review_note) VALUES (?, ?)
+                    ON CONFLICT (material_id) DO UPDATE SET review_note = excluded.review_note
+                    """,
+                    (material_id, note),
+                )
+            return True
+
+    @staticmethod
+    def _material_record(row: tuple[int, str, str, str, str, int | None, str | None]) -> dict:
+        material_id, job, draft, evidence, review_status, revision_of, review_note = row
+        return {
+            "material_id": material_id,
+            "job": json.loads(job),
+            "draft": json.loads(draft),
+            "evidence": json.loads(evidence),
+            "review_status": review_status,
+            "revision_of": revision_of,
+            "review_note": review_note,
+        }
 
     def save_application(self, record: ApplicationRecord) -> None:
         follow_up = record.follow_up_on.isoformat() if record.follow_up_on else None
@@ -110,10 +169,7 @@ class SQLiteHistory:
 
     def history(self, candidate_id: str) -> dict[str, list[dict]]:
         materials = self._connection.execute(
-            """
-            SELECT material_id, job_json, draft_json, evidence_json, review_status
-            FROM materials WHERE candidate_id = ? ORDER BY material_id
-            """,
+            _MATERIAL_QUERY + " WHERE m.candidate_id = ? ORDER BY m.material_id",
             (candidate_id,),
         )
         applications = self._connection.execute(
@@ -124,16 +180,7 @@ class SQLiteHistory:
             (candidate_id,),
         )
         return {
-            "materials": [
-                {
-                    "material_id": material_id,
-                    "job": json.loads(job),
-                    "draft": json.loads(draft),
-                    "evidence": json.loads(evidence),
-                    "review_status": review_status,
-                }
-                for material_id, job, draft, evidence, review_status in materials
-            ],
+            "materials": [self._material_record(row) for row in materials],
             "applications": [
                 {
                     "candidate_id": candidate_id,

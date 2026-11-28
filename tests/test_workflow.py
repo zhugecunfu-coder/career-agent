@@ -12,6 +12,7 @@ from career_agent.contracts import (
     DraftLine,
     InterviewAssessment,
     QuestionSource,
+    ReviewStatus,
     TargetContext,
 )
 from career_agent.demo_adapters import (
@@ -140,6 +141,69 @@ class WorkflowTest(unittest.TestCase):
         self.assertIsNone(follow_up.assessment.follow_up)
         with self.assertRaisesRegex(WorkflowError, "Start an interview"):
             self.workflow.answer_interview("One more thought.")
+
+    def test_interview_reopens_current_question_and_restarts_explicitly(self) -> None:
+        self.select_retail_job()
+        first = self.workflow.start_interview()
+        turn = self.workflow.answer_interview("I'd compare source and dashboard totals.")
+        with patch.object(self.interviews, "question", side_effect=TimeoutError()) as question:
+            current = self.workflow.start_interview()
+            self.assertEqual(current.question, turn.assessment.follow_up)
+            question.assert_not_called()
+            with self.assertRaisesRegex(WorkflowError, "timed out"):
+                self.workflow.start_interview(restart=True)
+            self.assertIs(self.workflow.pending_interview_question, current)
+        self.assertEqual(self.workflow.start_interview(restart=True), first)
+        changed = self.workflow.answer_interview("I'd look for duplicated rows after a join.")
+        self.assertIn("same dates and filters", turn.assessment.feedback)
+        self.assertIn("expected row grain", changed.assessment.feedback)
+
+    def test_review_is_scoped_to_the_candidate_and_persists(self) -> None:
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "reviews.sqlite3"
+        with closing(sqlite3.connect(path)) as connection:
+            workflow = CareerWorkflow(self.matcher, self.materials, self.interviews, SQLiteHistory(connection))
+            workflow.confirm_profile(DEMO_PROFILE)
+            workflow.search()
+            workflow.select_job(RETAIL_JOB.job_id)
+            material = workflow.generate_materials()
+            material_id = material.material_id
+            draft_before = workflow.saved_material(material_id)
+            workflow.select_job(OPERATIONS_JOB.job_id)
+            self.assertEqual(
+                workflow.review_material(material_id, ReviewStatus.CHANGES_REQUESTED, note="Use a specific example."),
+                ReviewStatus.CHANGES_REQUESTED,
+            )
+            with self.assertRaisesRegex(WorkflowError, "original job ID"):
+                workflow.revise_material(material_id, replace(material.draft, job_id=OPERATIONS_JOB.job_id))
+            with self.assertRaisesRegex(WorkflowError, "confirmed evidence"):
+                workflow.revise_material(
+                    material_id, replace(material.draft, resume=(DraftLine("Unsupported", ("F99",)),)),
+                )
+            revised = workflow.revise_material(
+                material_id, replace(material.draft, resume=(DraftLine("Cleaned survey data.", ("F02",)),)),
+            )
+            self.assertEqual(revised.review_status, ReviewStatus.PENDING)
+            self.assertEqual(revised.job, RETAIL_JOB)
+            self.assertEqual(revised.revision_of, material_id)
+            self.assertEqual(revised.evidence, DEMO_PROFILE.facts)
+            workflow.confirm_profile(replace(DEMO_PROFILE, candidate_id="another-candidate"))
+            with self.assertRaisesRegex(WorkflowError, "Draft not found"):
+                workflow.saved_material(material_id)
+            with self.assertRaisesRegex(WorkflowError, "Draft not found"):
+                workflow.review_material(material_id, ReviewStatus.APPROVED)
+            with self.assertRaisesRegex(WorkflowError, "Draft not found"):
+                workflow.revise_material(material_id, material.draft)
+
+        with closing(sqlite3.connect(path)) as connection:
+            resumed = CareerWorkflow(self.matcher, self.materials, self.interviews, SQLiteHistory(connection))
+            resumed.confirm_profile(DEMO_PROFILE)
+            original_record, revised_record = resumed.history()["materials"]
+            self.assertEqual(original_record, {
+                **draft_before, "review_status": "changes_requested", "review_note": "Use a specific example.",
+            })
+            self.assertEqual(revised_record["revision_of"], material_id)
+            self.assertEqual(revised_record["review_status"], "pending_review")
+            self.assertEqual(revised_record["draft"]["resume"][0]["fact_ids"], ["F02"])
 
     def test_history_persists_and_application_updates_by_job(self) -> None:
         root = self.enterContext(tempfile.TemporaryDirectory())

@@ -68,6 +68,8 @@ class MaterialDraft:
 
 class ReviewStatus(StrEnum):
     PENDING = "pending_review"
+    APPROVED = "approved"
+    CHANGES_REQUESTED = "changes_requested"
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +79,8 @@ class SavedMaterial:
     draft: MaterialDraft
     evidence: tuple[CandidateFact, ...]
     review_status: ReviewStatus
+    revision_of: int | None = None
+    review_note: str | None = None
 
 
 class QuestionSource(StrEnum):

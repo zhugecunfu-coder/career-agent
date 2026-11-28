@@ -1,5 +1,7 @@
 """Deterministic adapters and synthetic fixtures for the first integration milestone."""
 
+import re
+
 from .contracts import (
     AdapterError,
     CandidateFact,
@@ -103,6 +105,33 @@ class DemoMaterials:
 
 
 class DemoInterviews:
+    _OPENING_FEEDBACK = {
+        DEMO_MATCHES[0].job.job_id: (
+            (r"\b(?:joins?|duplicates?|duplicated|duplication)\b|连接|重复",
+             "For the join check, state the expected row grain and how you'd spot repeated order lines."),
+            (r"\b(?:totals?|reconcil\w*|aggregat\w*)\b|总额|汇总|对账",
+             "When comparing totals, apply the same dates and filters to the query and the source table."),
+            (r"\b(?:dates?|week|timezone|boundar\w*)\b|日期|周界",
+             "For the date check, test transactions at the start and end of the reporting week."),
+        ),
+        DEMO_MATCHES[1].job.job_id: (
+            (r"\b(?:duplicates?|duplicated)\b|重复",
+             "For duplicate responses, name the respondent ID you'd group by and how you'd inspect repeated rows."),
+            (r"\b(?:missing|null|empty|isna|blank)\b|缺失|空值",
+             "For missing responses, distinguish required fields from blanks allowed by a survey skip rule."),
+            (r"\b(?:ranges?|contradict\w*|inconsisten\w*|skip|rules?)\b|范围|矛盾|跳题|逻辑",
+             "Give a concrete example of a survey rule and describe how you'd flag rows that break it."),
+        ),
+    }
+    _FOLLOW_UP_FEEDBACK = (
+        (r"\b(?:joins?|duplicates?|duplicated|duplication)\b|连接|重复",
+         "For duplicates, name the key you'd group by and explain how you'd investigate the repeated rows."),
+        (r"\b(?:missing|null|empty|isna|blank)\b|缺失|空值",
+         "For missing values, name the field and explain how you'd distinguish a legitimate blank from an error."),
+        (r"\b(?:ranges?|contradict\w*|inconsisten\w*|skip|rules?)\b|范围|矛盾|跳题|逻辑",
+         "Name the rule that makes a row invalid and show how you'd find the affected records."),
+    )
+
     def question(self, context: TargetContext) -> InterviewPrompt:
         if context.job.job_id == DEMO_MATCHES[0].job.job_id:
             question = "How would you validate a SQL query used in a weekly retail dashboard?"
@@ -116,26 +145,32 @@ class DemoInterviews:
         self, context: TargetContext, prompt: InterviewPrompt, answer: str
     ) -> InterviewAssessment:
         opening_answer, follow_up_answer = self._reference_answers(context)
-        response = answer.casefold().replace("’", "'").rstrip(".!?。！？")
-        unsure = response in {
-            "i don't know", "i do not know", "i don't know yet", "not sure", "不知道", "我不知道",
-        }
-        if prompt == self.question(context):
+        first_question = prompt == self.question(context)
+        feedback = self._feedback(context, answer, first_question=first_question)
+        if first_question:
             return InterviewAssessment(
-                feedback=(
-                    "Use the reference answer to practice naming a specific first step."
-                    if unsure else "Name a specific check and explain how its result would guide your next step."
-                ),
+                feedback=feedback,
                 follow_up="What data quality issue would you check first, and how would you detect it?",
                 reference_answer=opening_answer,
             )
-        return InterviewAssessment(
-            feedback=(
-                "Start by naming one data quality issue, then describe a check that could reveal it."
-                if unsure else "Explain what you would do after detecting the issue."
-            ),
-            reference_answer=follow_up_answer,
-        )
+        return InterviewAssessment(feedback=feedback, reference_answer=follow_up_answer)
+
+    def _feedback(self, context: TargetContext, answer: str, *, first_question: bool) -> str:
+        response = " ".join(answer.casefold().replace("’", "'").split()).rstrip(".!?。！？")
+        if response in {"i don't know", "i do not know", "i don't know yet", "not sure", "不知道", "我不知道"}:
+            return "Use the reference answer to practice naming a specific first step."
+        if first_question:
+            rules = self._OPENING_FEEDBACK.get(context.job.job_id, ())
+            if not rules:
+                return "Name a confirmed experience, explain what you did, and connect it to the job."
+            fallback = "Name a specific check and explain how its result would guide your next step."
+        else:
+            rules = self._FOLLOW_UP_FEEDBACK
+            fallback = "Name one data quality issue and describe a test that could reveal it."
+        for pattern, feedback in rules:
+            if re.search(pattern, response):
+                return feedback
+        return fallback
 
     @staticmethod
     def _reference_answers(context: TargetContext) -> tuple[str, str]:

@@ -2,7 +2,7 @@
 
 Track 4 Career Agent 的首版集成原型。它用一份合成简历和两个新加坡初级数据分析岗位演示「确认档案 → 查找和选择岗位 → 生成带证据的简历与求职信草稿 → 模拟面试 → 保存投递记录」。第二个岗位用于验证换岗。
 
-当前实现暂用 Python 3.12、命令行和本地 SQLite。内置演示使用占位岗位链接、通用面试题、预写的反馈和参考答案。交互入口也可以读取结构化档案，逐个加载 B、C、D 的适配器。
+当前实现暂用 Python 3.12、命令行和本地 SQLite。内置演示使用占位岗位链接、通用面试题、按回答关键词选择的反馈和预写的参考答案。交互入口也可以读取结构化档案，逐个加载 B、C、D 的适配器。
 
 ## 本地运行
 
@@ -21,11 +21,15 @@ uv run --locked --offline --no-cache python -m career_agent demo
 uv run --locked --offline --no-cache python -m career_agent
 ```
 
-1. 输入 `y` 确认档案。输入 `search` 查看岗位，再用 `select` 选择 `demo-sg-retail-001`。
-2. 输入 `materials` 生成草稿，检查 `fact_ids` 是否能在 `evidence` 中找到原文。
-3. 输入 `interview` 查看问题，再用 `answer` 回答。每次提交后会先看到反馈和参考答案。若出现 `Follow-up`，继续输入 `answer`。最后一题答完会显示 `Interview complete.`。
+1. 输入 `y` 确认档案。输入 `search` 查看岗位，再输入 `select demo-sg-retail-001`。
+2. 输入 `materials` 生成草稿，检查 `fact_ids` 是否能在 `evidence` 中找到原文。运行 `review <material-id>` 查看草稿及证据，然后输入 `approve` 标记为通过，或输入 `changes` 标记为待修改并填写可选的审核意见。草稿编号可从 `materials` 或 `history` 查看。审核决定留空会取消本次审核。
+3. 输入 `interview` 查看问题，再输入 `answer` 和回答，例如 `answer I would check for duplicate rows.`。提交后会显示反馈和参考答案。若出现 `Follow-up`，继续回答。最后一题答完会显示 `Interview complete.`。面试中再次输入 `interview` 会重显当前题，用 `interview restart` 可以重开一轮。
 4. 输入 `track`，选择 `planned` 或 `applied`，填写 `YYYY-MM-DD` 跟进日期或留空。
-5. 用 `select` 换至 `demo-sg-ops-002`，再次生成材料或开始面试。用 `history` 查看首次生成的草稿及其岗位和证据。
+5. 输入 `select demo-sg-ops-002` 换岗，再次生成材料或开始面试。换岗时如有待答面试题，终端会提示上一轮已结束。用 `history` 查看先前保存的草稿、审核状态、岗位和证据。
+
+也可以单独输入 `select` 或 `answer`，再按提示提供岗位 ID 或回答。
+
+用 `edit <material-id>` 修改保存的草稿。选择 `resume` 或 `cover`，按提示选择行号、更改文字和事实编号。输入提示中的新行号可以添加内容，用 `/delete` 删除选中的行。输入 `save` 后，程序保存一份有新编号的待审核草稿，并记录其来源版本。再用 `review` 审核新版。`history` 会同时列出旧稿、审核意见和新版。
 
 交互模式默认写入 `.career-agent.sqlite3`。重启后再次确认同一份档案，会恢复上次选中的岗位。`history` 可以查看已保存的材料和投递记录。可用 `--db <path>` 指定其他数据库，也可用 `--db :memory:` 进行一次性试跑。
 

@@ -21,6 +21,7 @@ from .contracts import (
     MaterialDraft,
     MaterialsAdapter,
     QuestionSource,
+    ReviewStatus,
     SavedMaterial,
     TargetContext,
 )
@@ -124,19 +125,55 @@ class CareerWorkflow:
         if not isinstance(draft, MaterialDraft) or draft.job_id != context.job.job_id:
             raise WorkflowError("Materials generation returned a draft for the wrong job or no draft. Try again.")
         facts = {fact.fact_id: fact for fact in context.profile.facts}
-        evidence_ids = set()
-        for document in (draft.resume, draft.cover_letter):
-            if not isinstance(document, tuple) or not document:
-                raise WorkflowError("Materials generation returned an empty document. Try again.")
-            for line in document:
-                evidence_ids.update(self._validate_line(line, facts))
-        if not _text_tuple(draft.pending_items):
-            raise WorkflowError("Materials generation returned invalid pending items. Try again.")
-        evidence = tuple(fact for fact in context.profile.facts if fact.fact_id in evidence_ids)
+        evidence = self._draft_evidence(draft, facts)
         return self._history.save_material(context.profile.candidate_id, context.job, draft, evidence)
 
-    def start_interview(self) -> InterviewPrompt:
+    def saved_material(self, material_id: int) -> dict:
+        candidate_id = self._confirmed_profile().candidate_id
+        self._validate_material_id(material_id)
+        record = self._history.material(candidate_id, material_id)
+        if record is None:
+            raise WorkflowError("Draft not found. Use history to see your material IDs.")
+        return record
+
+    def review_material(
+        self, material_id: int, status: ReviewStatus, *, note: str | None = None,
+    ) -> ReviewStatus:
+        candidate_id = self._confirmed_profile().candidate_id
+        self._validate_material_id(material_id)
+        if status is not ReviewStatus.APPROVED and status is not ReviewStatus.CHANGES_REQUESTED:
+            raise WorkflowError("Choose approved or changes_requested for the draft review.")
+        if note is not None and not isinstance(note, str):
+            raise WorkflowError("Enter a text note for the draft review.")
+        note = (note or "").strip() or None
+        if not self._history.update_material_review(candidate_id, material_id, status, note=note):
+            raise WorkflowError("Draft not found. Use history to see your material IDs.")
+        return status
+
+    def revise_material(self, material_id: int, draft: MaterialDraft) -> SavedMaterial:
+        original = self.saved_material(material_id)
+        job = Job(**original["job"])
+        if not isinstance(draft, MaterialDraft) or draft.job_id != job.job_id:
+            raise WorkflowError("The revised draft must use the original job ID.")
+        profile = self._confirmed_profile()
+        facts = {fact.fact_id: fact for fact in profile.facts}
+        facts.update((fact["fact_id"], CandidateFact(**fact)) for fact in original["evidence"])
+        evidence = self._draft_evidence(draft, facts)
+        return self._history.save_material(profile.candidate_id, job, draft, evidence, revision_of=material_id)
+
+    @staticmethod
+    def _validate_material_id(material_id: int) -> None:
+        if type(material_id) is not int or not 0 < material_id <= 2**63 - 1:
+            raise WorkflowError("Enter a valid material ID from materials or history.")
+
+    @property
+    def pending_interview_question(self) -> InterviewPrompt | None:
+        return self._pending_prompt
+
+    def start_interview(self, *, restart: bool = False) -> InterviewPrompt:
         context = self._target()
+        if self._pending_prompt is not None and not restart:
+            return self._pending_prompt
         prompt = _request("Interview question", lambda: self._interviews.question(context))
         if not self._valid_prompt(prompt, context.job.job_id):
             raise WorkflowError("Interview returned an invalid question or source. Try again.")
@@ -213,6 +250,18 @@ class CareerWorkflow:
         )
 
     @staticmethod
+    def _draft_evidence(draft: MaterialDraft, facts: dict[str, CandidateFact]) -> tuple[CandidateFact, ...]:
+        evidence_ids = set()
+        for document in (draft.resume, draft.cover_letter):
+            if not isinstance(document, tuple) or not document:
+                raise WorkflowError("Keep at least one line in both the resume and the cover letter.")
+            for line in document:
+                evidence_ids.update(CareerWorkflow._validate_line(line, facts))
+        if not _text_tuple(draft.pending_items):
+            raise WorkflowError("The draft has invalid pending items.")
+        return tuple(fact for fact in facts.values() if fact.fact_id in evidence_ids)
+
+    @staticmethod
     def _validate_line(line: DraftLine, facts: dict[str, CandidateFact]) -> tuple[str, ...]:
         if (
             not isinstance(line, DraftLine)
@@ -221,7 +270,7 @@ class CareerWorkflow:
             or not line.fact_ids
             or any(fact_id not in facts for fact_id in line.fact_ids)
         ):
-            raise WorkflowError("A draft line lacks confirmed evidence. Try generating the draft again.")
+            raise WorkflowError("Each draft line needs confirmed evidence. Check the fact IDs and try again.")
         return line.fact_ids
 
     @staticmethod
