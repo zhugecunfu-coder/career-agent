@@ -23,7 +23,7 @@ flowchart LR
 | E → A | `select_job`、`selected_job` | 选岗时提供当前搜索结果里的 `job_id` | 当前 `Job` | 选岗写入 SQLite，C 和 D 使用该岗位的 JD。换岗会结束上一岗位的待回答问题。`selected_job` 供界面读取当前岗位，未选时为 `None`。 |
 | A → C | `MaterialsAdapter.generate` | `TargetContext(profile, job)` | `MaterialDraft` | 输出 `job_id`、简历、求职信和待确认事项。每个 `DraftLine` 的 `fact_ids` 引用已确认的事实。问候语、署名等版式由呈现层添加。岗位不一致、内容为空或证据引用无效时提示重试。 |
 | A → D | `InterviewAdapter.question` | `TargetContext` | `InterviewPrompt` | 输出 `job_id`、问题和来源类型。`company_source` 需要原始链接，`general` 的链接为 `null`。岗位或来源字段不符时提示重试。 |
-| A → D | `InterviewAdapter.assess` | `TargetContext`、当前题、回答 | `InterviewAssessment` | 输出反馈和可选追问。A 将原题、回答和反馈组装为 `InterviewTurn`。追问作为下一道通用题。反馈失败时，当前题可继续回答。 |
+| A → D | `InterviewAdapter.assess` | `TargetContext`、当前题、回答 | `InterviewAssessment` | 返回 `feedback`、`reference_answer` 和可选的 `follow_up`。界面按此顺序显示。有追问时将其作为下一道通用题，否则结束本轮。旧适配器可省略 `reference_answer`，界面会显示其返回的反馈。反馈或参考答案无效时，当前题可继续回答。 |
 | E → A | `track_application`、`history` | 投递状态和可选跟进日期 | `ApplicationRecord`、历史记录 | 工作流从当前上下文取候选人和岗位 ID。同一候选人的同一岗位更新同一记录。材料历史保留生成时的 JD 和事实原文。 |
 
 `JobPreferences.minimum_monthly_salary_sgd` 以新币月薪表示，`needs_visa_sponsorship` 表示求职者是否需要签证担保。`null` 表示未提供偏好。职位的未知字段使用 `JobMatch.unknown_fields`，样例中的薪资和担保均为未知。岗位 ID 由 B 保持稳定，事实 ID 在同一档案内唯一。
@@ -40,7 +40,7 @@ flowchart LR
 | `job_matches[0]` | B 返回 `demo-sg-retail-001` 的完整 JD、链接、匹配理由、缺口与未知字段。`job_matches[1]` 是用于换岗的第二条岗位。 |
 | `target_context` | A 传给 C 和 D 的同一份 `ConfirmedProfile` 与 `Job`。 |
 | `saved_material` | C 的输出经 A 验证后保存，`draft.resume[0].fact_ids` 引用 `F01`，`evidence` 保存该事实的原文，`review_status` 为 `pending_review`。 |
-| `interview_turn` | D 的问题带相同的岗位 ID，`source_kind` 为 `general`，输出含用户回答、反馈和追问。 |
+| `interview_turn` | D 的问题带相同的岗位 ID，`source_kind` 为 `general`，输出含用户回答、反馈、参考答案和追问。 |
 | `application` | E 请求保存的状态与跟进日期，A 将它关联 `demo-sg-retail-001`。日期在 JSON 中使用 `YYYY-MM-DD`。 |
 
 ## 接入组员实现

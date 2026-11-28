@@ -121,9 +121,13 @@ class WorkflowTest(unittest.TestCase):
 
         self.assertEqual(self.workflow.start_interview(), prompt)
         with patch.object(
-            self.interviews, "assess", side_effect=[TimeoutError(), InterviewAssessment("")]
+            self.interviews, "assess", side_effect=[
+                TimeoutError(),
+                InterviewAssessment(""),
+                InterviewAssessment("Feedback", reference_answer="  "),
+            ],
         ):
-            for expected_message in ("timed out", "invalid feedback"):
+            for expected_message in ("timed out", "invalid feedback", "invalid reference answer"):
                 with self.assertRaisesRegex(WorkflowError, expected_message):
                     self.workflow.answer_interview("I'd compare source and dashboard totals.")
 
@@ -133,6 +137,9 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(follow_up.prompt.job_id, RETAIL_JOB.job_id)
         self.assertEqual(follow_up.prompt.question, turn.assessment.follow_up)
         self.assertIs(follow_up.prompt.source_kind, QuestionSource.GENERAL)
+        self.assertIsNone(follow_up.assessment.follow_up)
+        with self.assertRaisesRegex(WorkflowError, "Start an interview"):
+            self.workflow.answer_interview("One more thought.")
 
     def test_history_persists_and_application_updates_by_job(self) -> None:
         root = self.enterContext(tempfile.TemporaryDirectory())

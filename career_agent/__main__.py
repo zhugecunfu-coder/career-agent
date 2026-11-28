@@ -119,9 +119,14 @@ def _interactive(workflow: CareerWorkflow, profile: ConfirmedProfile, *, show_de
                         print(prompt.source_url)
                 case "answer":
                     turn = workflow.answer_interview(input("Your answer: "))
-                    print(turn.assessment.feedback)
-                    if turn.assessment.follow_up:
-                        print(f"Follow-up: {turn.assessment.follow_up} [general]")
+                    assessment = turn.assessment
+                    print(f"Feedback: {assessment.feedback}")
+                    if assessment.reference_answer is not None:
+                        print(f"Reference answer: {assessment.reference_answer}")
+                    if assessment.follow_up is not None:
+                        print(f"Follow-up: {assessment.follow_up} [general]")
+                    else:
+                        print("Interview complete.")
                 case "track":
                     _track(workflow)
                 case "history":

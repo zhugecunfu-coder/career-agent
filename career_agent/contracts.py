@@ -96,6 +96,7 @@ class InterviewPrompt:
 class InterviewAssessment:
     feedback: str
     follow_up: str | None = None
+    reference_answer: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

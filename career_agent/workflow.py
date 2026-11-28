@@ -160,6 +160,8 @@ class CareerWorkflow:
             or (assessment.follow_up is not None and not _has_text(assessment.follow_up))
         ):
             raise WorkflowError("Interview returned invalid feedback. Try your answer again.")
+        if assessment.reference_answer is not None and not _has_text(assessment.reference_answer):
+            raise WorkflowError("Interview returned an invalid reference answer. Try your answer again.")
         self._pending_prompt = None
         if assessment.follow_up is not None:
             self._pending_prompt = InterviewPrompt(

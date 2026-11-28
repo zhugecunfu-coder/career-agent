@@ -2,7 +2,7 @@
 
 Track 4 Career Agent 的首版集成原型。它用一份合成简历和两个新加坡初级数据分析岗位演示「确认档案 → 查找和选择岗位 → 生成带证据的简历与求职信草稿 → 模拟面试 → 保存投递记录」。第二个岗位用于验证换岗。
 
-当前实现暂用 Python 3.12、命令行和本地 SQLite。内置演示的岗位链接为占位链接、面试题为通用题、反馈为固定示例。交互入口也可以读取结构化档案，逐个加载 B、C、D 的适配器。
+当前实现暂用 Python 3.12、命令行和本地 SQLite。内置演示使用占位岗位链接、通用面试题、预写的反馈和参考答案。交互入口也可以读取结构化档案，逐个加载 B、C、D 的适配器。
 
 ## 本地运行
 
@@ -23,7 +23,7 @@ uv run --locked --offline --no-cache python -m career_agent
 
 1. 输入 `y` 确认档案。输入 `search` 查看岗位，再用 `select` 选择 `demo-sg-retail-001`。
 2. 输入 `materials` 生成草稿，检查 `fact_ids` 是否能在 `evidence` 中找到原文。
-3. 输入 `interview` 查看问题，再用 `answer` 回答。若有追问，继续使用 `answer`。
+3. 输入 `interview` 查看问题，再用 `answer` 回答。每次提交后会先看到反馈和参考答案。若出现 `Follow-up`，继续输入 `answer`。最后一题答完会显示 `Interview complete.`。
 4. 输入 `track`，选择 `planned` 或 `applied`，填写 `YYYY-MM-DD` 跟进日期或留空。
 5. 用 `select` 换至 `demo-sg-ops-002`，再次生成材料或开始面试。用 `history` 查看首次生成的草稿及其岗位和证据。
 

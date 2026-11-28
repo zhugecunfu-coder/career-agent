@@ -70,6 +70,28 @@ class IntegrationCliTest(unittest.TestCase):
             env={**os.environ, "PYTHONPATH": str(self.directory), "PYTHONIOENCODING": "utf-8"},
         )
 
+    def test_interview_shows_reference_answers_before_follow_up_and_completion(self) -> None:
+        result = subprocess.run(
+            [sys.executable, "-m", "career_agent", "--db", ":memory:"],
+            input="y\nsearch\nselect\ndemo-sg-retail-001\ninterview\nanswer\nI don't know\n"
+            "answer\nI'd check for duplicate sales rows.\nquit\n",
+            capture_output=True, encoding="utf-8", timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(
+            result.stdout,
+            r"Feedback: Use the reference answer[^\n]*\n"
+            r"Reference answer: I'd compare the dashboard totals[^\n]*\nFollow-up:",
+        )
+        self.assertRegex(
+            result.stdout,
+            r"Feedback: Explain what you would do[^\n]*\n"
+            r"Reference answer: I'd first check whether a join duplicated[^\n]*\nInterview complete\.",
+        )
+        self.assertEqual(result.stdout.count("Reference answer:"), 2)
+        self.assertEqual(result.stdout.count("Follow-up:"), 1)
+        self.assertEqual(result.stdout.count("Interview complete."), 1)
+
     def test_custom_matcher_can_join_sample_materials_and_interview(self) -> None:
         (self.directory / "team_module.py").write_text(TEAM_MODULE, encoding="utf-8")
         result = self.run_cli(
