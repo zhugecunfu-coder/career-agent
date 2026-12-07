@@ -6,10 +6,10 @@ Track 4 Career Agent 的首版集成原型。它用一份合成简历和两个�
 
 ## 本地运行
 
-安装 Python 3.12 和 `uv`，在仓库根目录运行以下命令。样例可离线运行，无需配置凭据。
+安装 Python 3.12 和 `uv`，在仓库根目录运行以下命令。第一次 `uv sync` 需要联网，下载网页界面使用的 Streamlit 等依赖；装好后样例可离线运行，无需配置凭据。
 
 ```powershell
-uv sync --locked --offline --no-cache
+uv sync --locked
 uv run --locked --offline --no-cache python -m career_agent demo
 ```
 
@@ -32,6 +32,25 @@ uv run --locked --offline --no-cache python -m career_agent
 用 `edit <material-id>` 修改保存的草稿。选择 `resume` 或 `cover`，按提示选择行号、更改文字和事实编号。输入提示中的新行号可以添加内容，用 `/delete` 删除选中的行。输入 `save` 后，程序保存一份有新编号的待审核草稿，并记录其来源版本。再用 `review` 审核新版。`history` 会同时列出旧稿、审核意见和新版。
 
 交互模式默认写入 `.career-agent.sqlite3`。重启后再次确认同一份档案，会恢复上次选中的岗位。`history` 可以查看已保存的材料和投递记录。可用 `--db <path>` 指定其他数据库，也可用 `--db :memory:` 进行一次性试跑。
+
+## 网页界面
+
+```powershell
+uv run --locked --offline --no-cache streamlit run career_agent/ui.py
+```
+
+浏览器会打开 `http://localhost:8501`。左侧边栏按「档案 → 岗位 → 材料 → 面试 → 投递」五步导航，顶部显示当前岗位。界面和交互模式共用仓库根目录的 `.career-agent.sqlite3`。
+
+## 可选：接入 OpenAI
+
+不配置时，系统使用规则版模块，所有流程都能离线走完。要启用模型，把 `.env.example` 复制为 `.env`，填入小组的 `OPENAI_API_KEY` 和 `CAREER_AGENT_OPENAI_MODEL`，启动时加上 `--env-file .env`。
+
+```powershell
+uv run --locked --offline --no-cache --env-file .env python -m career_agent --integration team_adapters
+uv run --locked --offline --no-cache --env-file .env streamlit run career_agent/ui.py
+```
+
+命令行启动时显示 `LLM: on (<模型名>)` 表示已启用，`LLM: off (...)` 表示正在使用规则版。各模块通过 `career_agent/llm.py` 的 `get_llm()` 调用模型；超时或输出无效时，工作流提示重试，模块也可用 `with_fallback` 退回规则版。每次调用的 token 用量记录在 `.career-agent-llm-usage.jsonl`，用于估算额度。`.env` 和用量记录都不进 Git，不要把密钥写进代码。
 
 ## 验证
 

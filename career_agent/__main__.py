@@ -11,6 +11,7 @@ from pathlib import Path
 from .contracts import ApplicationStatus, ConfirmedProfile, DraftLine, MaterialDraft, ReviewStatus, TargetContext
 from .demo_adapters import DEMO_CV, DEMO_PROFILE, DemoInterviews, DemoJobMatcher, DemoMaterials
 from .integration import IntegrationError, load_adapters, read_profile
+from .llm import llm_status
 from .storage import SQLiteHistory
 from .workflow import CareerWorkflow, WorkflowError
 
@@ -296,6 +297,7 @@ def main() -> int:
                 ):
                     mode = "sample" if type(adapter) is demo_type else type(adapter).__name__
                     print(f"{label}: {mode}")
+                print(f"LLM: {llm_status()}")
                 _interactive(workflow, profile, show_demo_cv=args.profile is None)
     except (EOFError, KeyboardInterrupt):
         print()

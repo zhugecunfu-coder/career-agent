@@ -29,6 +29,7 @@ from career_agent.contracts import (
 )
 from career_agent.demo_adapters import DEMO_PROFILE
 from career_agent.integration import IntegrationError, load_adapters
+from career_agent.llm import llm_status
 from career_agent.storage import SQLiteHistory
 from career_agent.workflow import CareerWorkflow, WorkflowError
 
@@ -484,6 +485,7 @@ def main() -> None:
         st.markdown('<div class="brand-title">Career Agent</div><div class="brand-caption">SC6117 · CAREER WORKSPACE</div>', unsafe_allow_html=True)
         st.caption("WORKSPACE")
         with st.expander("适配器设置", expanded=False):
+            st.caption(f"LLM: {llm_status()}")
             use_real_mat = st.checkbox(
                 "启用真实材料生成器 (Module C)",
                 value=True,

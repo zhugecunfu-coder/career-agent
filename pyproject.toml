@@ -3,7 +3,10 @@ name = "career-agent"
 version = "0.1.0"
 description = "SC6117 Career Agent integration prototype"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "openai>=3.65.0",
+    "streamlit>=1.68.0",
+]
 
 [tool.uv]
 package = false

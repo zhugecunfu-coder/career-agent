@@ -55,7 +55,10 @@ class WorkflowTest(unittest.TestCase):
             self.workflow.select_job("missing-job")
         with self.assertRaisesRegex(WorkflowError, "Select a job"):
             self.workflow.generate_materials()
-        self.assertEqual(self.workflow.history(), {"materials": [], "applications": []})
+        self.assertEqual(
+            self.workflow.history(),
+            {"materials": [], "applications": [], "interview_reports": []},
+        )
 
     def test_switch_updates_later_calls_and_preserves_earlier_materials(self) -> None:
         self.select_retail_job()

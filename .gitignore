@@ -3,3 +3,6 @@ __pycache__/
 *.py[cod]
 .env
 .career-agent.sqlite3*
+.career-agent-profile.json
+.streamlit/secrets.toml
+.career-agent-llm-usage.jsonl
