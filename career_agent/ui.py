@@ -182,6 +182,21 @@ def _go_to_page(page_name: str) -> None:
     st.session_state["workspace_page"] = page_name
 
 
+def _flash(message: str, kind: str = "success") -> None:
+    """Keep a message for the next run, because st.rerun() clears anything shown before it."""
+    st.session_state["_flash"] = (kind, message)
+
+
+def _show_flash() -> None:
+    """Show the kept message once, until the user's next action: under the page title,
+    and as a toast in the corner, which stays in view when the button was further down."""
+    flash = st.session_state.pop("_flash", None)
+    if flash:
+        kind, message = flash
+        getattr(st, kind)(message)
+        st.toast(message, icon={"success": "✅", "warning": "⚠️"}.get(kind, "ℹ️"))
+
+
 def main() -> None:
     st.set_page_config(
         page_title="Career Agent | Workspace",
@@ -562,6 +577,7 @@ def main() -> None:
         f'<h1>{title}</h1><p>{subtitle}</p></div>',
         unsafe_allow_html=True,
     )
+    _show_flash()
     if selected_job:
         st.markdown(
             '<div class="job-banner">当前岗位　'
@@ -659,7 +675,7 @@ def main() -> None:
                             confirmed = workflow.confirm_profile(loaded_prof)
                             st.session_state["active_profile"] = confirmed
                             _save_cached_profile(confirmed)
-                            st.success("已成功载入并确认 JSON 档案！")
+                            _flash("已成功载入并确认 JSON 档案！")
                             st.rerun()
                         except Exception as err:
                             st.error(f"JSON 解析或校验失败：{err}")
@@ -717,7 +733,7 @@ def main() -> None:
                 confirmed = workflow.confirm_profile(DEMO_PROFILE)
                 st.session_state["active_profile"] = confirmed
                 _save_cached_profile(confirmed)
-                st.success("已重置为 Demo 档案！")
+                _flash("已重置为 Demo 档案！")
                 st.rerun()
             except WorkflowError as err:
                 st.error(str(err))
@@ -748,7 +764,7 @@ def main() -> None:
                 confirmed = workflow.confirm_profile(new_profile)
                 st.session_state["active_profile"] = confirmed
                 _save_cached_profile(confirmed)
-                st.success("档案已确认并持久化！刷新页面仍会自动保留。")
+                _flash("档案已确认并持久化！刷新页面仍会自动保留。")
                 st.rerun()
             except WorkflowError as err:
                 st.error(str(err))
@@ -793,7 +809,7 @@ def main() -> None:
                             workflow.select_job(job.job_id)
                             st.session_state["last_selected_job_id"] = job.job_id
                             if prev_q is not None and workflow.pending_interview_question is None:
-                                st.toast("已切换岗位，上一岗位的未完成面试已自动结束。")
+                                _flash("已切换岗位，上一岗位的未完成面试已自动结束。", "info")
                             st.rerun()
                         except WorkflowError as err:
                             st.error(str(err))
@@ -890,14 +906,14 @@ def main() -> None:
         if b1.button("✅ 审核通过 (Approve)", use_container_width=True):
             try:
                 workflow.review_material(mat_id, ReviewStatus.APPROVED, note=note_input)
-                st.success("已标记为 Approved！")
+                _flash("已标记为 Approved！")
                 st.rerun()
             except WorkflowError as err:
                 st.error(str(err))
         if b2.button("📝 要求修改 (Request Changes)", use_container_width=True):
             try:
                 workflow.review_material(mat_id, ReviewStatus.CHANGES_REQUESTED, note=note_input)
-                st.warning("已标记为 Changes Requested！")
+                _flash("已标记为 Changes Requested！", "warning")
                 st.rerun()
             except WorkflowError as err:
                 st.error(str(err))
@@ -935,7 +951,7 @@ def main() -> None:
                         )
                         new_saved = workflow.revise_material(mat_id, revised_draft)
                         st.session_state["current_material_id"] = new_saved.material_id
-                        st.success(f"已保存新版本 #{new_saved.material_id}！")
+                        _flash(f"已保存新版本 #{new_saved.material_id}！")
                         st.rerun()
                     except (ValueError, WorkflowError) as err:
                         st.error(f"保存失败：{err}")
@@ -967,7 +983,7 @@ def main() -> None:
                     for k in list(st.session_state.keys()):
                         if k.startswith("workflow::"):
                             del st.session_state[k]
-                    st.success("已导入面经题库！点击下方【重新开始新一轮面试】即可抽取。")
+                    _flash("已导入面经题库！点击下方【重新开始新一轮面试】即可抽取。")
                     st.rerun()
                 except Exception as err:
                     st.error(f"导入失败：{err}")
@@ -1181,7 +1197,7 @@ def main() -> None:
                                 ApplicationStatus(status_choice),
                                 followup_date if use_followup else None,
                             )
-                            st.success(f"已更新 `{rec.job_id}` 状态为 `{rec.status}`！")
+                            _flash(f"已更新 `{rec.job_id}` 状态为 `{rec.status}`！")
                             st.rerun()
                         except WorkflowError as err:
                             st.error(str(err))
@@ -1250,7 +1266,7 @@ def main() -> None:
                                     follow_up_on=new_dt if keep_date else None,
                                 )
                             )
-                            st.success(f"已直接更新 `{chosen_job_id}` 的状态为 `{new_st}`！")
+                            _flash(f"已直接更新 `{chosen_job_id}` 的状态为 `{new_st}`！")
                             st.rerun()
                         except Exception as err:
                             st.error(f"更新失败：{err}")
