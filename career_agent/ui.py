@@ -77,13 +77,18 @@ def _deserialize_profile(data: dict) -> ConfirmedProfile:
     )
 
 
-def _load_cached_profile() -> ConfirmedProfile:
+def _load_cached_profile() -> ConfirmedProfile | None:
+    """The profile this browser saved last time, or None for a first visit."""
     if PROFILE_CACHE_PATH.exists():
         try:
             return _deserialize_profile(json.loads(PROFILE_CACHE_PATH.read_text(encoding="utf-8")))
         except Exception:
             pass
-    return DEMO_PROFILE
+    return None
+
+
+def _is_demo_profile(profile: ConfirmedProfile | None) -> bool:
+    return profile is not None and profile.candidate_id == DEMO_PROFILE.candidate_id
 
 
 def _save_cached_profile(profile: ConfirmedProfile) -> None:
@@ -522,6 +527,13 @@ def main() -> None:
             "模拟面试",
             "投递追踪",
         ]
+        # 第一次打开（还没有保存过档案）时，从「档案与偏好」开始。
+        if (
+            "workspace_page" not in st.session_state
+            and st.session_state.get("active_profile") is None
+            and _load_cached_profile() is None
+        ):
+            st.session_state["workspace_page"] = "档案与偏好"
         page = st.radio("导航", pages, key="workspace_page", label_visibility="collapsed")
         st.divider()
         st.caption("求职过程中的每一步，都有迹可循。")
@@ -541,20 +553,21 @@ def main() -> None:
         st.error(f"加载全组模块失败：{err}")
         st.stop()
 
+    # 恢复上次保存的档案；第一次打开时没有档案，也不会自动套用示例档案。
     if "active_profile" not in st.session_state:
         cached = _load_cached_profile()
         try:
-            st.session_state["active_profile"] = workflow.confirm_profile(cached)
+            st.session_state["active_profile"] = workflow.confirm_profile(cached) if cached else None
         except WorkflowError:
-            st.session_state["active_profile"] = workflow.confirm_profile(DEMO_PROFILE)
-    else:
+            st.session_state["active_profile"] = None
+    elif st.session_state["active_profile"] is not None:
         workflow.confirm_profile(st.session_state["active_profile"])
 
     # 顶部全局状态横幅：所有模块共用候选人及岗位上下文。
-    profile: ConfirmedProfile = st.session_state["active_profile"]
+    profile: ConfirmedProfile | None = st.session_state["active_profile"]
     selected_job = workflow.selected_job
 
-    overview = workflow.history()
+    overview = workflow.history() if profile is not None else {}
     applications_overview = overview.get("applications", [])
     today_overview = date.today()
     due_overview = []
@@ -582,6 +595,12 @@ def main() -> None:
         unsafe_allow_html=True,
     )
     _show_flash()
+    if profile is None and page != "档案与偏好":
+        st.info("请先确认你的档案。岗位推荐、简历材料和模拟面试都会依据你在档案里填写的经历。")
+        st.button("去填写档案", type="primary", on_click=_go_to_page, args=("档案与偏好",))
+        st.stop()
+    if _is_demo_profile(profile):
+        st.info("当前使用示例档案（演示用）。到「档案与偏好」粘贴你自己的简历，即可替换。")
     if selected_job:
         st.markdown(
             '<div class="job-banner">当前岗位　'
@@ -667,48 +686,49 @@ def main() -> None:
 
         st.caption("生成的每一句简历和求职信都必须对应这里的一条经历；修改档案后需要重新确认并选择岗位。")
 
-        with st.expander("📥 快捷导入：粘贴简历自动拆分经历，或上传档案文件", expanded=False):
-            tab_json, tab_paste = st.tabs(["上传档案文件（JSON）", "粘贴简历文字"])
-            with tab_json:
-                uploaded_file = st.file_uploader("选择档案文件（JSON，开发测试用）", type=["json"])
-                if uploaded_file is not None:
-                    if st.button("载入此档案", use_container_width=False):
-                        try:
-                            raw_json = json.loads(uploaded_file.getvalue().decode("utf-8-sig"))
-                            loaded_prof = _deserialize_profile(raw_json)
-                            confirmed = workflow.confirm_profile(loaded_prof)
-                            st.session_state["active_profile"] = confirmed
-                            _save_cached_profile(confirmed)
-                            _flash("已载入并确认档案。")
-                            st.rerun()
-                        except Exception as err:
-                            st.error(f"档案文件无法读取或内容不完整：{err}")
+        # 第一步：粘贴简历。这是新用户的主要入口。
+        with st.container(border=True):
+            st.markdown("#### ① 粘贴你的简历")
+            raw_cv_input = st.text_area(
+                "粘贴你的项目、实习或工作经历（每行一条，系统自动编号 F01、F02…）",
+                height=150,
+                placeholder="- Built an end-to-end ETL pipeline in Python reducing runtime by 30%.\n- Developed interactive PowerBI dashboards for weekly sales tracking.",
+            )
+            p1, p2, _ = st.columns([1.8, 1.8, 2.4])
+            if p1.button("⚡ 拆分经历并填入下方表单", type="primary", use_container_width=True):
+                converted = _parse_raw_cv_to_facts(raw_cv_input)
+                if converted:
+                    st.session_state["draft_facts_text"] = converted
+                    st.success("已拆分！请在下方检查经历和求职偏好，然后点击【确认并保存档案】。")
+                else:
+                    st.warning("未检测到有效经历行，请至少输入一行描述。")
+            if p2.button("先用示例档案体验", use_container_width=True):
+                try:
+                    confirmed = workflow.confirm_profile(DEMO_PROFILE)
+                    st.session_state["active_profile"] = confirmed
+                    st.session_state.pop("draft_facts_text", None)
+                    _save_cached_profile(confirmed)
+                    _flash("已切换到示例档案（演示用）。")
+                    st.rerun()
+                except WorkflowError as err:
+                    st.error(str(err))
 
-            with tab_paste:
-                raw_cv_input = st.text_area(
-                    "粘贴你的项目或实习经历（每行一条，系统自动编号 F01、F02…）",
-                    height=130,
-                    placeholder="- Built an end-to-end ETL pipeline in Python reducing runtime by 30%.\n- Developed interactive PowerBI dashboards for weekly sales tracking.",
-                )
-                if st.button("⚡ 自动拆分并填入下方表单"):
-                    converted = _parse_raw_cv_to_facts(raw_cv_input)
-                    if converted:
-                        st.session_state["draft_facts_text"] = converted
-                        st.success("已拆分！请检查下方表单中的内容，然后点击【确认并保存档案】。")
-                    else:
-                        st.warning("未检测到有效经历行，请至少输入一行描述。")
-
-        default_facts_text = st.session_state.pop(
+        # 第二步：检查并确认。第一次打开时表单是空白的，不预填示例人物的经历。
+        # 拆分结果保留到档案保存成功为止，保存失败时不会丢失。
+        default_facts_text = st.session_state.get(
             "draft_facts_text",
-            "\n".join(f"{f.fact_id} | {f.text} | {f.source_excerpt}" for f in profile.facts),
+            "\n".join(f"{f.fact_id} | {f.text} | {f.source_excerpt}" for f in profile.facts)
+            if profile is not None else "",
         )
+        current_prefs = profile.preferences if profile is not None else JobPreferences("", "Singapore")
 
+        st.markdown("#### ② 检查经历和求职偏好，然后确认")
         with st.form("profile_form"):
             c1, c2, c3, c4 = st.columns([1.2, 1.3, 1.1, 1.2])
-            cand_id = c1.text_input("档案名称", value=profile.candidate_id)
-            role = c2.text_input("目标岗位", value=profile.preferences.role)
-            loc = c3.text_input("目标城市", value=profile.preferences.location)
-            salary_val = profile.preferences.minimum_monthly_salary_sgd or 0
+            cand_id = c1.text_input("档案名称", value=profile.candidate_id if profile is not None else "my-profile")
+            role = c2.text_input("目标岗位", value=current_prefs.role, placeholder="例如：Data Analyst")
+            loc = c3.text_input("目标城市", value=current_prefs.location)
+            salary_val = current_prefs.minimum_monthly_salary_sgd or 0
             salary = c4.number_input("最低月薪（新币，0 表示不限）", min_value=0, step=100, value=int(salary_val))
 
             visa_options = {
@@ -717,7 +737,7 @@ def main() -> None:
                 "不需要": False,
             }
             current_visa_label = next(
-                k for k, v in visa_options.items() if v == profile.preferences.needs_visa_sponsorship
+                k for k, v in visa_options.items() if v == current_prefs.needs_visa_sponsorship
             )
             visa_choice = st.selectbox(
                 "是否需要工作签证担保",
@@ -728,22 +748,14 @@ def main() -> None:
             st.markdown("#### 我的经历（每行：`编号 | 一句话概括 | 简历原文`）")
             raw_facts = st.text_area("经历列表", value=default_facts_text, height=220)
 
-            col_btn1, col_btn2, _ = st.columns([1.6, 1.6, 2.8])
-            submitted = col_btn1.form_submit_button("✅ 确认并保存档案", type="primary", use_container_width=True)
-            reset_demo = col_btn2.form_submit_button("🔄 恢复示例档案", use_container_width=True)
-
-        if reset_demo:
-            try:
-                confirmed = workflow.confirm_profile(DEMO_PROFILE)
-                st.session_state["active_profile"] = confirmed
-                _save_cached_profile(confirmed)
-                _flash("已恢复示例档案。")
-                st.rerun()
-            except WorkflowError as err:
-                st.error(str(err))
+            submitted = st.form_submit_button("✅ 确认并保存档案", type="primary")
 
         if submitted:
             try:
+                if not (cand_id.strip() and role.strip() and loc.strip()):
+                    raise WorkflowError("请填写档案名称、目标岗位和目标城市。")
+                if not raw_facts.strip():
+                    raise WorkflowError("请至少填写一条经历，可以先在上方粘贴简历并拆分。")
                 parsed_facts = []
                 for line in raw_facts.strip().splitlines():
                     if not line.strip():
@@ -767,11 +779,28 @@ def main() -> None:
                 )
                 confirmed = workflow.confirm_profile(new_profile)
                 st.session_state["active_profile"] = confirmed
+                st.session_state.pop("draft_facts_text", None)
                 _save_cached_profile(confirmed)
                 _flash("档案已确认并保存，刷新页面后仍会保留。")
                 st.rerun()
             except WorkflowError as err:
                 st.error(str(err))
+
+        with st.expander("开发测试：上传档案文件（JSON）", expanded=False):
+            uploaded_file = st.file_uploader("选择档案文件（JSON）", type=["json"])
+            if uploaded_file is not None:
+                if st.button("载入此档案", use_container_width=False):
+                    try:
+                        raw_json = json.loads(uploaded_file.getvalue().decode("utf-8-sig"))
+                        loaded_prof = _deserialize_profile(raw_json)
+                        confirmed = workflow.confirm_profile(loaded_prof)
+                        st.session_state["active_profile"] = confirmed
+                        st.session_state.pop("draft_facts_text", None)
+                        _save_cached_profile(confirmed)
+                        _flash("已载入并确认档案。")
+                        st.rerun()
+                    except Exception as err:
+                        st.error(f"档案文件无法读取或内容不完整：{err}")
 
     # ==================== 页面 2：岗位匹配与选岗 ====================
     elif page == "岗位发现":
