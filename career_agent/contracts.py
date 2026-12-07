@@ -101,6 +101,8 @@ class InterviewAssessment:
     feedback: str
     follow_up: str | None = None
     reference_answer: str | None = None
+    # Set on the answer that ends a round. CareerWorkflow saves it to its own history.
+    report: dict | None = None
 
 
 @dataclass(frozen=True, slots=True)

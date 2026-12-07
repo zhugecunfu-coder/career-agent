@@ -57,11 +57,6 @@ class InterviewEngine:
         self._sink = report_sink
         self._sessions: dict[tuple[str, str], _Live] = {}
 
-    def attach_report_sink(self, sink: ReportSink) -> None:
-        """Called by CareerWorkflow (patch B). An explicitly passed sink wins."""
-        if self._sink is None:
-            self._sink = sink
-
     # --- InterviewAdapter ---------------------------------------------------------
 
     def question(self, context: TargetContext) -> InterviewPrompt:
@@ -91,18 +86,22 @@ class InterviewEngine:
         step = session.submit(answer)
         lines = _feedback(step.evaluation)
         follow_up: str | None = None
+        report: dict | None = None
         if step.kind == "follow_up":
             follow_up = follow_up_for(step.aspect)
         elif step.kind == "next_question":
             lines.append(f"Question closed at {step.closed.evaluation.score}/4.")
             follow_up = _render(step.next_record, session.index, len(session.plan), context.job, include_url=True)
         else:
-            lines += ["", self._finish(context, live)]
+            text, report = self._finish(context, live)
+            lines += ["", text]
         if follow_up is None:
             del self._sessions[key]
         else:
             live.expected = follow_up
-        return InterviewAssessment("\n".join(lines), follow_up, self._reference(step.record, context))
+        return InterviewAssessment(
+            "\n".join(lines), follow_up, self._reference(step.record, context), report
+        )
 
     # --- helpers -------------------------------------------------------------------
 
@@ -110,7 +109,9 @@ class InterviewEngine:
     def _key(context: TargetContext) -> tuple[str, str]:
         return context.profile.candidate_id, context.job.job_id
 
-    def _finish(self, context: TargetContext, live: _Live) -> str:
+    def _finish(self, context: TargetContext, live: _Live) -> tuple[str, dict]:
+        """Render the round's report and return it. CareerWorkflow stores it in its own history;
+        a report_sink passed to the constructor is for using the engine on its own."""
         report = build_report(context.profile.candidate_id, context.job, live.session.progress, live.notes)
         text = render_report(report)
         if self._sink is not None:
@@ -118,7 +119,7 @@ class InterviewEngine:
                 self._sink(report.candidate_id, report.job_id, report.to_dict())
             except Exception:  # a storage failure must not lose the feedback the user just earned
                 text += "\nNote: the report could not be saved to history."
-        return text
+        return text, report.to_dict()
 
     @staticmethod
     def _reference(record: QuestionRecord, context: TargetContext) -> str:

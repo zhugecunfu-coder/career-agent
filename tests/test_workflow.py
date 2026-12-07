@@ -22,6 +22,7 @@ from career_agent.demo_adapters import (
     DemoJobMatcher,
     DemoMaterials,
 )
+from career_agent.interview import InterviewEngine, QuestionBank
 from career_agent.storage import SQLiteHistory
 from career_agent.workflow import CareerWorkflow, WorkflowError
 
@@ -59,6 +60,27 @@ class WorkflowTest(unittest.TestCase):
             self.workflow.history(),
             {"materials": [], "applications": [], "interview_reports": []},
         )
+
+    def test_shared_interview_engine_saves_each_report_to_its_own_history(self) -> None:
+        # team_adapters.interviews is one engine shared by every workflow in the process.
+        engine = InterviewEngine(QuestionBank(sources=()), question_count=1, max_follow_ups=0)
+
+        def finish_round() -> CareerWorkflow:
+            connection = self.enterContext(closing(sqlite3.connect(":memory:")))
+            workflow = CareerWorkflow(self.matcher, self.materials, engine, SQLiteHistory(connection))
+            workflow.confirm_profile(DEMO_PROFILE)
+            workflow.search()
+            workflow.select_job(RETAIL_JOB.job_id)
+            workflow.start_interview()
+            turn = workflow.answer_interview("I reconciled row counts and tested the join boundaries.")
+            self.assertIsNone(turn.assessment.follow_up)
+            return workflow
+
+        first, second = finish_round(), finish_round()
+        for workflow in (first, second):
+            reports = workflow.history()["interview_reports"]
+            self.assertEqual(len(reports), 1)
+            self.assertEqual(reports[0]["job_id"], RETAIL_JOB.job_id)
 
     def test_switch_updates_later_calls_and_preserves_earlier_materials(self) -> None:
         self.select_retail_job()

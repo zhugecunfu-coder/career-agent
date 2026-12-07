@@ -1,6 +1,8 @@
 """Coordinate adapters and keep their results tied to the selected job."""
 
+import sqlite3
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date
 from typing import TypeVar
 
@@ -68,9 +70,6 @@ class CareerWorkflow:
         self._matches: tuple[JobMatch, ...] = ()
         self._selected_job: Job | None = None
         self._pending_prompt: InterviewPrompt | None = None
-        attach = getattr(interviews, "attach_report_sink", None)
-        if callable(attach):
-            attach(history.save_interview_report)
 
     def confirm_profile(self, profile: ConfirmedProfile) -> ConfirmedProfile:
         if not all(_has_text(value) for value in (
@@ -202,6 +201,19 @@ class CareerWorkflow:
             raise WorkflowError("Interview returned invalid feedback. Try your answer again.")
         if assessment.reference_answer is not None and not _has_text(assessment.reference_answer):
             raise WorkflowError("Interview returned an invalid reference answer. Try your answer again.")
+        if assessment.report is not None and not isinstance(assessment.report, dict):
+            raise WorkflowError("Interview returned an invalid report. Try your answer again.")
+        if assessment.report is not None:
+            # Save to this workflow's own history, even when the interview engine is shared.
+            try:
+                self._history.save_interview_report(
+                    context.profile.candidate_id, context.job.job_id, assessment.report
+                )
+            except sqlite3.Error:  # keep the feedback the user just earned
+                assessment = replace(
+                    assessment,
+                    feedback=assessment.feedback + "\nNote: the report could not be saved to history.",
+                )
         self._pending_prompt = None
         if assessment.follow_up is not None:
             self._pending_prompt = InterviewPrompt(
