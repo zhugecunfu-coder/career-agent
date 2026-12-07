@@ -60,6 +60,23 @@ class SQLiteHistory:
                     job_json TEXT NOT NULL
                 )
             """)
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS interview_reports (
+                    report_id INTEGER PRIMARY KEY,
+                    candidate_id TEXT NOT NULL,
+                    job_id TEXT NOT NULL,
+                    report_json TEXT NOT NULL
+                )
+            """)
+
+    def save_interview_report(self, candidate_id: str, job_id: str, report: dict) -> int:
+        with self._connection:
+            (report_id,) = self._connection.execute(
+                "INSERT INTO interview_reports (candidate_id, job_id, report_json) VALUES (?, ?, ?) "
+                "RETURNING report_id",
+                (candidate_id, job_id, json.dumps(report)),
+            ).fetchone()
+        return report_id
 
     def save_selected_job(self, profile: ConfirmedProfile, job: Job) -> None:
         with self._connection:
@@ -189,5 +206,16 @@ class SQLiteHistory:
                     "follow_up_on": follow_up,
                 }
                 for job_id, status, follow_up in applications
+            ],
+            "interview_reports": [
+                {
+                    "report_id": rid, 
+                    "job_id": jid, 
+                    **json.loads(blob)
+                }
+                for rid, jid, blob in self._connection.execute(
+                    "SELECT report_id, job_id, report_json FROM interview_reports "
+                    "WHERE candidate_id = ? ORDER BY report_id", (candidate_id,)
+                )
             ],
         }

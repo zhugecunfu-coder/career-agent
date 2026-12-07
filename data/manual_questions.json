@@ -1,0 +1,21 @@
+{
+  "defaults": { "collected_by": "member-D", "collected_at": "2026-12-07" },
+  "questions": [
+    {
+      "text": "How would you validate a SQL query behind a weekly dashboard?",
+      "dimension": "technical",
+      "company": "Example Retail Analytics",
+      "role": "Junior Data Analyst",
+      "platform": "Example forum (SYNTHETIC)",
+      "url": "https://example.com/synthetic/q1",
+      "reference_points": ["Reconcile totals with the source table", "Test join and date boundaries"]
+    },
+    {
+      "text": "Tell me about a time you worked with messy data.",
+      "dimension": "behavioral",
+      "role": "Data Analyst",
+      "platform": "Candidate report (SYNTHETIC)",
+      "citation": "Course interview notes, own interview"
+    }
+  ]
+}

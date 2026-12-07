@@ -68,6 +68,9 @@ class CareerWorkflow:
         self._matches: tuple[JobMatch, ...] = ()
         self._selected_job: Job | None = None
         self._pending_prompt: InterviewPrompt | None = None
+        attach = getattr(interviews, "attach_report_sink", None)
+        if callable(attach):
+            attach(history.save_interview_report)
 
     def confirm_profile(self, profile: ConfirmedProfile) -> ConfirmedProfile:
         if not all(_has_text(value) for value in (
