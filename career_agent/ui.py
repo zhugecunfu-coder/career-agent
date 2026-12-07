@@ -36,6 +36,34 @@ from career_agent.workflow import CareerWorkflow, WorkflowError
 DB_PATH = ".career-agent.sqlite3"
 PROFILE_CACHE_PATH = Path(".career-agent-profile.json")
 
+# 界面显示用的中文名。数据库、命令行和测试仍使用英文原值。
+REVIEW_LABELS = {"pending_review": "待审核", "approved": "已通过", "changes_requested": "需修改"}
+STATUS_LABELS = {
+    "planned": "计划投递", "applied": "已投递", "interviewing": "面试中",
+    "offer": "已录用", "rejected": "未通过", "withdrawn": "已放弃",
+}
+DIMENSION_LABELS = {
+    "technical": "技术", "behavioral": "行为", "situational": "情景",
+    "motivation": "动机", "general": "通用",
+}
+ALL_STATUSES = "__all__"
+
+
+def _label(value: object, labels: dict[str, str]) -> str:
+    return labels.get(str(value), str(value))
+
+
+def _application_rows(apps: list[dict]) -> list[dict]:
+    """投递记录的表格行：中文列名和状态，不显示候选人编号。"""
+    return [
+        {
+            "岗位编号": a["job_id"],
+            "状态": _label(a["status"], STATUS_LABELS),
+            "跟进日期": a.get("follow_up_on") or "—",
+        }
+        for a in apps
+    ]
+
 
 def _serialize_profile(profile: ConfirmedProfile) -> dict:
     return asdict(profile)
@@ -577,7 +605,7 @@ def main() -> None:
             st.markdown('<div class="section-label">RECENT ACTIVITY / 最近申请</div>', unsafe_allow_html=True)
             if applications_overview:
                 st.dataframe(
-                    list(reversed(applications_overview))[:8],
+                    _application_rows(list(reversed(applications_overview))[:8]),
                     hide_index=True, use_container_width=True,
                 )
             else:
@@ -607,7 +635,7 @@ def main() -> None:
             with st.container(border=True):
                 st.markdown("**当前求职方向**")
                 st.write(profile.preferences.role)
-                st.caption(f"{profile.preferences.location} · Candidate {profile.candidate_id}")
+                st.caption(f"{profile.preferences.location} · 档案：{profile.candidate_id}")
                 st.divider()
                 st.markdown("**需要跟进**")
                 if due_overview:
@@ -637,36 +665,36 @@ def main() -> None:
     # ==================== 页面 1：档案与偏好 ====================
     if page == "档案与偏好":
 
-        st.caption("所有生成的简历与求职信必须严格溯源至此处的 Fact ID；修改档案后需重新确认并选岗。")
+        st.caption("生成的每一句简历和求职信都必须对应这里的一条经历；修改档案后需要重新确认并选择岗位。")
 
-        with st.expander("📥 快捷导入：上传 JSON 档案 或 粘贴原始简历自动拆分为 Fact ID", expanded=False):
-            tab_json, tab_paste = st.tabs(["上传标准 JSON 档案", "粘贴纯文本简历自动提取"])
+        with st.expander("📥 快捷导入：粘贴简历自动拆分经历，或上传档案文件", expanded=False):
+            tab_json, tab_paste = st.tabs(["上传档案文件（JSON）", "粘贴简历文字"])
             with tab_json:
-                uploaded_file = st.file_uploader("选择符合 ConfirmedProfile 格式的 JSON 文件", type=["json"])
+                uploaded_file = st.file_uploader("选择档案文件（JSON，开发测试用）", type=["json"])
                 if uploaded_file is not None:
-                    if st.button("载入此 JSON 档案", use_container_width=False):
+                    if st.button("载入此档案", use_container_width=False):
                         try:
                             raw_json = json.loads(uploaded_file.getvalue().decode("utf-8-sig"))
                             loaded_prof = _deserialize_profile(raw_json)
                             confirmed = workflow.confirm_profile(loaded_prof)
                             st.session_state["active_profile"] = confirmed
                             _save_cached_profile(confirmed)
-                            _flash("已成功载入并确认 JSON 档案！")
+                            _flash("已载入并确认档案。")
                             st.rerun()
                         except Exception as err:
-                            st.error(f"JSON 解析或校验失败：{err}")
+                            st.error(f"档案文件无法读取或内容不完整：{err}")
 
             with tab_paste:
                 raw_cv_input = st.text_area(
-                    "粘贴你的简历项目/实习经历（每行一条，系统自动分配 F01, F02...）",
+                    "粘贴你的项目或实习经历（每行一条，系统自动编号 F01、F02…）",
                     height=130,
                     placeholder="- Built an end-to-end ETL pipeline in Python reducing runtime by 30%.\n- Developed interactive PowerBI dashboards for weekly sales tracking.",
                 )
-                if st.button("⚡ 自动转换为 Fact 格式并填入下方表单"):
+                if st.button("⚡ 自动拆分并填入下方表单"):
                     converted = _parse_raw_cv_to_facts(raw_cv_input)
                     if converted:
                         st.session_state["draft_facts_text"] = converted
-                        st.success("已转换！请检查下方表单中的内容并点击【确认并保存档案】。")
+                        st.success("已拆分！请检查下方表单中的内容，然后点击【确认并保存档案】。")
                     else:
                         st.warning("未检测到有效经历行，请至少输入一行描述。")
 
@@ -677,39 +705,39 @@ def main() -> None:
 
         with st.form("profile_form"):
             c1, c2, c3, c4 = st.columns([1.2, 1.3, 1.1, 1.2])
-            cand_id = c1.text_input("Candidate ID", value=profile.candidate_id)
-            role = c2.text_input("目标岗位 (Role)", value=profile.preferences.role)
-            loc = c3.text_input("目标地点 (Location)", value=profile.preferences.location)
+            cand_id = c1.text_input("档案名称", value=profile.candidate_id)
+            role = c2.text_input("目标岗位", value=profile.preferences.role)
+            loc = c3.text_input("目标城市", value=profile.preferences.location)
             salary_val = profile.preferences.minimum_monthly_salary_sgd or 0
-            salary = c4.number_input("最低月薪 SGD (0=不限)", min_value=0, step=100, value=int(salary_val))
+            salary = c4.number_input("最低月薪（新币，0 表示不限）", min_value=0, step=100, value=int(salary_val))
 
             visa_options = {
-                "未指定 (Unspecified)": None,
-                "需要签证担保 (Yes)": True,
-                "不需要签证担保 (No)": False,
+                "未说明": None,
+                "需要": True,
+                "不需要": False,
             }
             current_visa_label = next(
                 k for k, v in visa_options.items() if v == profile.preferences.needs_visa_sponsorship
             )
             visa_choice = st.selectbox(
-                "签证担保需求 (Visa Sponsorship)",
+                "是否需要工作签证担保",
                 list(visa_options.keys()),
                 index=list(visa_options.keys()).index(current_visa_label),
             )
 
-            st.markdown("#### 已确认经历事实（每行格式：`Fact_ID | 提炼描述 | 原始简历摘录`）")
-            raw_facts = st.text_area("事实列表", value=default_facts_text, height=220)
+            st.markdown("#### 我的经历（每行：`编号 | 一句话概括 | 简历原文`）")
+            raw_facts = st.text_area("经历列表", value=default_facts_text, height=220)
 
             col_btn1, col_btn2, _ = st.columns([1.6, 1.6, 2.8])
             submitted = col_btn1.form_submit_button("✅ 确认并保存档案", type="primary", use_container_width=True)
-            reset_demo = col_btn2.form_submit_button("🔄 重置为 Demo 档案", use_container_width=True)
+            reset_demo = col_btn2.form_submit_button("🔄 恢复示例档案", use_container_width=True)
 
         if reset_demo:
             try:
                 confirmed = workflow.confirm_profile(DEMO_PROFILE)
                 st.session_state["active_profile"] = confirmed
                 _save_cached_profile(confirmed)
-                _flash("已重置为 Demo 档案！")
+                _flash("已恢复示例档案。")
                 st.rerun()
             except WorkflowError as err:
                 st.error(str(err))
@@ -722,7 +750,7 @@ def main() -> None:
                         continue
                     parts = [p.strip() for p in line.split("|")]
                     if len(parts) < 2:
-                        raise WorkflowError(f"格式错误，请使用 `ID | 描述 | 原文` 分隔：{line}")
+                        raise WorkflowError(f"格式不对，请用 `编号 | 一句话概括 | 简历原文` 的格式：{line}")
                     fid, ftext = parts[0], parts[1]
                     fexcerpt = parts[2] if len(parts) >= 3 and parts[2] else ftext
                     parsed_facts.append(CandidateFact(fid, ftext, fexcerpt))
@@ -740,7 +768,7 @@ def main() -> None:
                 confirmed = workflow.confirm_profile(new_profile)
                 st.session_state["active_profile"] = confirmed
                 _save_cached_profile(confirmed)
-                _flash("档案已确认并持久化！刷新页面仍会自动保留。")
+                _flash("档案已确认并保存，刷新页面后仍会保留。")
                 st.rerun()
             except WorkflowError as err:
                 st.error(str(err))
@@ -771,9 +799,9 @@ def main() -> None:
                     st.markdown(f"### {job.title} — {job.company} (`{job.location}`)")
                     st.write(job.description)
                     st.markdown(f"**✅ 匹配理由：** {', '.join(match.match_reasons)}")
-                    st.markdown(f"**⚠️ 能力缺口 (Gaps)：** {', '.join(match.gaps) if match.gaps else '无'}")
+                    st.markdown(f"**⚠️ 能力缺口：** {', '.join(match.gaps) if match.gaps else '无'}")
                     st.markdown(
-                        f"**❓ 未知字段：** {', '.join(match.unknown_fields) if match.unknown_fields else '无'} | [查看原始招聘链接]({job.source_url})"
+                        f"**❓ 待确认信息：** {', '.join(match.unknown_fields) if match.unknown_fields else '无'} | [查看原始招聘链接]({job.source_url})"
                     )
                 with c_act:
                     st.write("")
@@ -808,7 +836,7 @@ def main() -> None:
             return
 
         mat_options = {
-            f"#{m['material_id']} | {m['job']['title']} @ {m['job']['company']} [{m['review_status']}]": m["material_id"]
+            f"#{m['material_id']} | {m['job']['title']} @ {m['job']['company']} [{_label(m['review_status'], REVIEW_LABELS)}]": m["material_id"]
             for m in reversed(materials_list)
         }
         default_idx = 0
@@ -825,14 +853,14 @@ def main() -> None:
         evidence_map = {e["fact_id"]: e["source_excerpt"] for e in record["evidence"]}
 
         st.caption(
-            f"审核状态：`{record['review_status']}` | 修订自：`{record['revision_of'] or '初稿'}` | 审核批注：`{record['review_note'] or '无'}`"
+            f"审核状态：{_label(record['review_status'], REVIEW_LABELS)} | 修改自：{'#' + str(record['revision_of']) if record['revision_of'] else '初稿'} | 审核意见：{record['review_note'] or '无'}"
         )
 
         col_trace, col_preview = st.columns([3.2, 2.5])
 
         with col_trace:
-            st.markdown("#### 🔍 逐行事实溯源审计 (Line-by-Line Traceability)")
-            st.markdown("**📄 定制简历要点 (Resume)**")
+            st.markdown("#### 🔍 逐行核对经历依据")
+            st.markdown("**📄 定制简历要点**")
             for idx, line in enumerate(draft["resume"], 1):
                 with st.container(border=True):
                     fids_badge = " ".join(f"`[{fid}]`" for fid in line["fact_ids"])
@@ -841,7 +869,7 @@ def main() -> None:
                         src = evidence_map.get(fid, "未找到原文摘录")
                         st.caption(f"↳ 原始依据 **{fid}**：_{src}_")
 
-            st.markdown("**✉️ 求职信段落 (Cover Letter)**")
+            st.markdown("**✉️ 求职信段落**")
             for idx, line in enumerate(draft["cover_letter"], 1):
                 with st.container(border=True):
                     fids_badge = " ".join(f"`[{fid}]`" for fid in line["fact_ids"])
@@ -851,7 +879,7 @@ def main() -> None:
                         st.caption(f"↳ 原始依据 **{fid}**：_{src}_")
 
             if draft["pending_items"]:
-                st.warning("JD 未覆盖项与待确认提示：\n" + "\n".join(f"- {item}" for item in draft["pending_items"]))
+                st.warning("岗位要求中尚未覆盖、需要你确认的内容：\n" + "\n".join(f"- {item}" for item in draft["pending_items"]))
 
         with col_preview:
             st.markdown("#### 📑 完整排版预览与导出")
@@ -876,38 +904,38 @@ def main() -> None:
             )
 
         st.divider()
-        st.markdown("#### ✍️ 人工审核与修订 (Human-in-the-Loop)")
-        note_input = st.text_input("审核批注（打回修改时填写）", value=record["review_note"] or "")
+        st.markdown("#### ✍️ 审核与修改")
+        note_input = st.text_input("审核意见（需要修改时填写）", value=record["review_note"] or "")
         b1, b2, _ = st.columns([1.5, 1.5, 3])
-        if b1.button("✅ 审核通过 (Approve)", use_container_width=True):
+        if b1.button("✅ 通过", use_container_width=True):
             try:
                 workflow.review_material(mat_id, ReviewStatus.APPROVED, note=note_input)
-                _flash("已标记为 Approved！")
+                _flash("已通过审核。")
                 st.rerun()
             except WorkflowError as err:
                 st.error(str(err))
-        if b2.button("📝 要求修改 (Request Changes)", use_container_width=True):
+        if b2.button("📝 需要修改", use_container_width=True):
             try:
                 workflow.review_material(mat_id, ReviewStatus.CHANGES_REQUESTED, note=note_input)
-                _flash("已标记为 Changes Requested！", "warning")
+                _flash("已标记为需要修改。", "warning")
                 st.rerun()
             except WorkflowError as err:
                 st.error(str(err))
 
-        with st.expander("编辑并保存新修订版本 (Revise Draft)"):
+        with st.expander("修改并另存为新版本"):
             with st.form(f"revise_form_{mat_id}"):
-                st.caption("格式：`文本内容 | Fact_ID1,Fact_ID2`（不可引用不存在的 Fact ID）")
+                st.caption("每行格式：`文字 | 经历编号1,经历编号2`（只能引用档案里已有的经历编号）")
                 res_edit = st.text_area(
-                    "修改 Resume 行",
+                    "修改简历要点",
                     value="\n".join(f"{l['text']} | {','.join(l['fact_ids'])}" for l in draft["resume"]),
                     height=130,
                 )
                 cl_edit = st.text_area(
-                    "修改 Cover Letter 行",
+                    "修改求职信段落",
                     value="\n".join(f"{l['text']} | {','.join(l['fact_ids'])}" for l in draft["cover_letter"]),
                     height=130,
                 )
-                if st.form_submit_button("💾 保存为新修订版"):
+                if st.form_submit_button("💾 另存为新版本"):
                     try:
                         def _parse_lines(raw: str) -> tuple[DraftLine, ...]:
                             out = []
@@ -927,7 +955,7 @@ def main() -> None:
                         )
                         new_saved = workflow.revise_material(mat_id, revised_draft)
                         st.session_state["current_material_id"] = new_saved.material_id
-                        _flash(f"已保存新版本 #{new_saved.material_id}！")
+                        _flash(f"已另存为新版本 #{new_saved.material_id}，等待审核。")
                         st.rerun()
                     except (ValueError, WorkflowError) as err:
                         st.error(f"保存失败：{err}")
@@ -937,7 +965,10 @@ def main() -> None:
 
 
         with st.expander("可选：手工导入面经真题块", expanded=False):
-            st.caption("按 `Q / Type / Company / Source / Citation / URL` 格式录入面经（需含 Source 和 URL 或 Citation）")
+            st.caption(
+                "每行一个字段：`Q`（题目）、`Type`（类型）、`Company`（公司）、`Source`（来源）、"
+                "`Citation`（出处说明）或 `URL`（链接）。必须写明来源，以及链接或出处说明之一。"
+            )
             sample_q = (
                 "Q: How do you validate a weekly SQL dashboard?\n"
                 "Type: technical\n"
@@ -998,9 +1029,9 @@ def main() -> None:
                     if turn.prompt.source_url:
                         st.caption(f"题目来源链接：{turn.prompt.source_url}")
                     st.markdown(f"**你的回答：** {turn.answer}")
-                    st.success(f"**面试官反馈 (Feedback)：**\n\n{turn.assessment.feedback}")
+                    st.success(f"**面试官反馈：**\n\n{turn.assessment.feedback}")
                     if turn.assessment.reference_answer:
-                        st.info(f"**参考回答 (Reference Answer)：** {turn.assessment.reference_answer}")
+                        st.info(f"**参考回答：** {turn.assessment.reference_answer}")
 
         prompt = workflow.pending_interview_question
         if prompt:
@@ -1051,7 +1082,7 @@ def main() -> None:
                 st.markdown(
                     '<div class="report-score">'
                     f'<div class="number">{overall_score}/100</div>'
-                    '<div class="label">Overall interview score</div>'
+                    '<div class="label">本轮面试总分</div>'
                     '</div>',
                     unsafe_allow_html=True,
                 )
@@ -1063,19 +1094,19 @@ def main() -> None:
                     for dim, score in dimensions.items():
                         st.progress(
                             max(0.0, min(1.0, float(score) / 100)),
-                            text=f"{str(dim).replace('_', ' ').title()}  {score}/100",
+                            text=f"{_label(dim, DIMENSION_LABELS)}  {score}/100",
                         )
 
             with r2:
                 insight_cols = st.columns(3)
                 report_sections = [
-                    ("Strengths", rep.get("strengths", [])),
-                    ("Priorities", rep.get("priorities", [])),
-                    ("Next steps", rep.get("next_steps", [])),
+                    ("做得好的地方", rep.get("strengths", [])),
+                    ("优先改进", rep.get("priorities", [])),
+                    ("下一步练习", rep.get("next_steps", [])),
                 ]
                 for col, (heading, items) in zip(insight_cols, report_sections):
                     with col:
-                        safe_items = items or ["No items recorded."]
+                        safe_items = items or ["暂无"]
                         item_html = "".join(
                             f"<li>{html.escape(str(item))}</li>" for item in safe_items
                         )
@@ -1087,14 +1118,14 @@ def main() -> None:
 
             questions = rep.get("questions", []) or []
             if questions:
-                with st.expander(f"逐题结果 · {len(questions)} questions"):
+                with st.expander(f"逐题结果（共 {len(questions)} 题）"):
                     for idx, q in enumerate(questions, 1):
                         q_score = q.get("score", 0)
                         st.markdown(
                             f"**{idx}. {q.get('question', 'Question')}**  "
-                            f"`{q_score}/4` · `{q.get('dimension', 'general')}`"
+                            f"`{q_score}/4` · {_label(q.get('dimension', 'general'), DIMENSION_LABELS)}"
                         )
-                        st.caption(f"Source: {q.get('source', 'Unknown')}")
+                        st.caption(f"题目来源：{q.get('source', '未知')}")
                         if q.get("top_gap"):
                             st.write(f"改进重点：{q['top_gap']}")
                         if idx != len(questions):
@@ -1116,20 +1147,20 @@ def main() -> None:
 
         st.markdown('<div class="section-label">APPLICATION ANALYTICS / 投递概况</div>', unsafe_allow_html=True)
         s1, s2, s3, s4 = st.columns(4)
-        s1.metric("Total", len(apps))
-        s2.metric("Planned", sum(str(a["status"]).lower() == "planned" for a in apps))
-        s3.metric("Applied", sum(str(a["status"]).lower() == "applied" for a in apps))
-        s4.metric("Due / overdue", len(due_apps))
+        s1.metric("全部", len(apps))
+        s2.metric("计划投递", sum(str(a["status"]).lower() == "planned" for a in apps))
+        s3.metric("已投递", sum(str(a["status"]).lower() == "applied" for a in apps))
+        s4.metric("待跟进", len(due_apps))
 
         if due_apps:
             st.error(
                 "⏰ **到期跟进提醒**：以下岗位已到达或超过设定跟进日期，请及时处理：\n"
                 + "\n".join(
-                    f"- 岗位 `{a['job_id']}`（当前状态：`{a['status']}`，计划跟进日：`{a['follow_up_on']}`）"
+                    f"- 岗位 `{a['job_id']}`（当前状态：{_label(a['status'], STATUS_LABELS)}，计划跟进日：{a['follow_up_on']}）"
                     for a in due_apps
                 )
             )
-            with st.expander("✉️ 展开生成超期岗位的礼貌跟进邮件草稿 (Follow-up Email Drafts)"):
+            with st.expander("✉️ 为到期岗位生成跟进邮件草稿"):
                 for app in due_apps:
                     st.markdown(f"**针对岗位 `{app['job_id']}` 的跟进邮件：**")
                     email_draft = _generate_followup_email(
@@ -1154,7 +1185,7 @@ def main() -> None:
                     status_values = [item.value for item in ApplicationStatus]
                     current_status = current_record["status"] if current_record else "planned"
                     status_choice = c1.selectbox(
-                        "投递状态", status_values,
+                        "投递状态", status_values, format_func=lambda v: _label(v, STATUS_LABELS),
                         index=status_values.index(current_status)
                         if current_status in status_values else 0,
                     )
@@ -1173,7 +1204,7 @@ def main() -> None:
                                 ApplicationStatus(status_choice),
                                 followup_date if use_followup else None,
                             )
-                            _flash(f"已更新 `{rec.job_id}` 状态为 `{rec.status}`！")
+                            _flash(f"已将 {rec.job_id} 的状态更新为「{_label(rec.status, STATUS_LABELS)}」。")
                             st.rerun()
                         except WorkflowError as err:
                             st.error(str(err))
@@ -1184,25 +1215,27 @@ def main() -> None:
         if apps:
             status_filter = st.selectbox(
                 "筛选投递状态",
-                ["All"] + sorted({str(a["status"]) for a in apps}),
+                [ALL_STATUSES] + sorted({str(a["status"]) for a in apps}),
+                format_func=lambda v: "全部状态" if v == ALL_STATUSES else _label(v, STATUS_LABELS),
                 key="application_status_filter",
             )
             visible_apps = [
                 a for a in apps
-                if status_filter == "All" or str(a["status"]) == status_filter
+                if status_filter == ALL_STATUSES or str(a["status"]) == status_filter
             ]
             st.dataframe(
-                visible_apps,
+                _application_rows(visible_apps),
                 use_container_width=True,
                 hide_index=True,
             )
             import csv
             import io
             export_buffer = io.StringIO()
-            columns = sorted({k for a in visible_apps for k in a.keys()})
+            export_rows = _application_rows(visible_apps)
+            columns = ["岗位编号", "状态", "跟进日期"]
             writer = csv.DictWriter(export_buffer, fieldnames=columns)
             writer.writeheader()
-            writer.writerows(visible_apps)
+            writer.writerows(export_rows)
             st.download_button(
                 "导出投递记录 CSV",
                 data=export_buffer.getvalue().encode("utf-8-sig"),
@@ -1212,16 +1245,19 @@ def main() -> None:
 
             with st.expander("快捷更新已有追踪记录的状态"):
                 app_map = {a["job_id"]: a for a in apps}
-                chosen_job_id = st.selectbox("选择要修改的已有岗位 ID", list(app_map.keys()))
+                chosen_job_id = st.selectbox("选择要修改的岗位", list(app_map.keys()))
                 target_app = app_map[chosen_job_id]
                 status_values = [s.value for s in ApplicationStatus]
                 cur_status_idx = status_values.index(target_app["status"]) if target_app["status"] in status_values else 0
 
                 with st.form("quick_update_app_form"):
                     qc1, qc2, qc3 = st.columns([2, 2, 1.3])
-                    new_st = qc1.selectbox("新状态", status_values, index=cur_status_idx)
+                    new_st = qc1.selectbox(
+                        "新状态", status_values, index=cur_status_idx,
+                        format_func=lambda v: _label(v, STATUS_LABELS),
+                    )
                     keep_date = qc2.checkbox(
-                        "保留/更新跟进日期",
+                        "设置跟进日期",
                         value=bool(target_app["follow_up_on"]),
                     )
                     default_dt = (
@@ -1242,7 +1278,7 @@ def main() -> None:
                                     follow_up_on=new_dt if keep_date else None,
                                 )
                             )
-                            _flash(f"已直接更新 `{chosen_job_id}` 的状态为 `{new_st}`！")
+                            _flash(f"已将 {chosen_job_id} 的状态更新为「{_label(new_st, STATUS_LABELS)}」。")
                             st.rerun()
                         except Exception as err:
                             st.error(f"更新失败：{err}")
