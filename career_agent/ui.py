@@ -71,37 +71,23 @@ def _get_connection() -> sqlite3.Connection:
     return st.session_state["_career_db_connection"]
 
 
-def _build_real_interviews(extra_sources: list | None = None):
-    """构建模块 D 的真实 InterviewEngine 实例。"""
-    from career_agent.interview import InterviewEngine, QuestionBank
-
-    bank = QuestionBank(sources=extra_sources or ())
-    return InterviewEngine(bank)
+TEAM_MODULE = "team_adapters"  # the same module as `python -m career_agent --integration team_adapters`
 
 
-def _init_workflow(
-    adapter_module: str | None,
-    use_real_materials: bool,
-    use_real_interviews: bool,
-    extra_sources: list | None = None,
-) -> CareerWorkflow:
+def _init_workflow(adapter_module: str | None, extra_sources: list | None = None) -> CareerWorkflow:
+    """Load the team's adapters (or the built-in samples when no module is given).
+
+    Questions a user imports by hand are added to the team's question bank through the
+    module's build_interviews(), so they work alongside the team's own questions.
+    """
     # Version counter changes whenever manually imported interview sources change.
     source_version = st.session_state.get("interview_source_version", 0)
-    key = f"workflow::{adapter_module or 'demo'}::mat={use_real_materials}::int={use_real_interviews}::srcver={source_version}"
+    key = f"workflow::{adapter_module or 'samples'}::srcver={source_version}"
     if key not in st.session_state:
         matcher, materials, interviews = load_adapters(adapter_module or None)
-        if not adapter_module:
-            if use_real_materials:
-                try:
-                    from career_agent.materials import materials as real_materials
-                    materials = real_materials
-                except ImportError:
-                    pass
-            if use_real_interviews:
-                try:
-                    interviews = _build_real_interviews(extra_sources)
-                except ImportError:
-                    pass
+        build_interviews = getattr(sys.modules.get(adapter_module or ""), "build_interviews", None)
+        if extra_sources and callable(build_interviews):
+            interviews = build_interviews(extra_sources)
         history = SQLiteHistory(_get_connection())
         st.session_state[key] = CareerWorkflow(matcher, materials, interviews, history)
     return st.session_state[key]
@@ -495,44 +481,10 @@ def main() -> None:
 
     extra_interview_sources: list = st.session_state.setdefault("manual_interview_sources", [])
 
-    # 侧边栏：适配器切换 & 进度恢复
+    # 侧边栏：品牌、页面导航，开发者选项放在最下面
     with st.sidebar:
         st.markdown('<div class="brand-title">Career Agent</div><div class="brand-caption">SC6117 · CAREER WORKSPACE</div>', unsafe_allow_html=True)
         st.caption("WORKSPACE")
-        with st.expander("适配器设置", expanded=False):
-            st.caption(f"LLM: {llm_status()}")
-            use_real_mat = st.checkbox(
-                "启用真实材料生成器 (Module C)",
-                value=True,
-                help="自动加载 career_agent/materials.py 中的 EvidenceMaterials 进行真实关键词对齐",
-            )
-            use_real_int = st.checkbox(
-                "启用真实面试引擎 (Module D)",
-                value=True,
-                help="自动加载 career_agent/interview/ 中的 InterviewEngine，支持多轮追问与报告归档",
-            )
-            adapter_mod = st.text_input(
-                "全组集成模块名 (可选)",
-                value="",
-                placeholder="例如: team_adapters",
-                help="对应 A 的 --integration 参数，填入后自动加载完整 B/C/D 真实适配器",
-            ).strip()
-
-        try:
-            workflow = _init_workflow(adapter_mod or None, use_real_mat, use_real_int, extra_interview_sources)
-        except IntegrationError as err:
-            st.error(f"加载适配器失败: {err}")
-            st.stop()
-
-        if "active_profile" not in st.session_state:
-            cached = _load_cached_profile()
-            try:
-                st.session_state["active_profile"] = workflow.confirm_profile(cached)
-            except WorkflowError:
-                st.session_state["active_profile"] = workflow.confirm_profile(DEMO_PROFILE)
-        else:
-            workflow.confirm_profile(st.session_state["active_profile"])
-
         st.divider()
         pages = [
             "工作台概览",
@@ -545,6 +497,30 @@ def main() -> None:
         page = st.radio("导航", pages, key="workspace_page", label_visibility="collapsed")
         st.divider()
         st.caption("求职过程中的每一步，都有迹可循。")
+
+        with st.expander("开发者选项", expanded=False):
+            st.caption(f"LLM: {llm_status()}")
+            adapter_mod = st.text_input(
+                "全组集成模块名",
+                value=TEAM_MODULE,
+                key="adapter_module",
+                help="与命令行 --integration 相同。默认加载全组模块；清空则使用内置样例。",
+            ).strip()
+
+    try:
+        workflow = _init_workflow(adapter_mod or None, extra_interview_sources)
+    except IntegrationError as err:
+        st.error(f"加载全组模块失败：{err}")
+        st.stop()
+
+    if "active_profile" not in st.session_state:
+        cached = _load_cached_profile()
+        try:
+            st.session_state["active_profile"] = workflow.confirm_profile(cached)
+        except WorkflowError:
+            st.session_state["active_profile"] = workflow.confirm_profile(DEMO_PROFILE)
+    else:
+        workflow.confirm_profile(st.session_state["active_profile"])
 
     # 顶部全局状态横幅：所有模块共用候选人及岗位上下文。
     profile: ConfirmedProfile = st.session_state["active_profile"]

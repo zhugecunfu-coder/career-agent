@@ -12,11 +12,17 @@ from career_agent.materials import materials  # noqa: F401  (exported for the wo
 
 QUESTION_FILE = Path(__file__).resolve().parent / "data" / "manual_questions.json"
 
-interviews = InterviewEngine(
-    QuestionBank([ManualImportSource.from_json(QUESTION_FILE)]),
-    question_count=4,
-    max_follow_ups=2,
-)
+
+def build_interviews(extra_sources=()) -> InterviewEngine:
+    """The team's interview engine. The web UI passes questions a user imported by hand."""
+    return InterviewEngine(
+        QuestionBank([ManualImportSource.from_json(QUESTION_FILE), *extra_sources]),
+        question_count=4,
+        max_follow_ups=2,
+    )
+
+
+interviews = build_interviews()
 
 # B: export the real job search here once it is ready, for example
 #     from career_agent.job_search import matcher
