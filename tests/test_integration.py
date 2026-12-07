@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from career_agent.integration import IntegrationError, load_adapters
+
 
 TEAM_MODULE = """
 from career_agent.contracts import (
@@ -41,6 +43,46 @@ class Interviews:
 
 matcher = Matcher()
 """
+
+
+class BrokenModuleTest(unittest.TestCase):
+    """A teammate's module that fails to load gets one clear line, not a traceback."""
+
+    def setUp(self) -> None:
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        sys.path.insert(0, str(self.directory))
+        self.addCleanup(sys.path.remove, str(self.directory))
+
+    def load(self, name: str, source: str | None = None) -> str:
+        if source is not None:
+            (self.directory / f"{name}.py").write_text(source, encoding="utf-8")
+        self.addCleanup(sys.modules.pop, name, None)
+        with self.assertRaises(IntegrationError) as caught:
+            load_adapters(name)
+        return str(caught.exception)
+
+    def test_misspelled_module_name(self) -> None:
+        message = self.load("team_adaptres_missing")
+        self.assertIn("Cannot find integration module team_adaptres_missing", message)
+
+    def test_module_that_needs_an_uninstalled_package(self) -> None:
+        message = self.load("needs_package", "import package_not_installed_xyz\n")
+        self.assertIn("needs package 'package_not_installed_xyz'", message)
+        self.assertIn("uv add package_not_installed_xyz", message)
+
+    def test_module_that_fails_while_loading_names_its_file_and_line(self) -> None:
+        source = (
+            "from career_agent.interview import PublicApiSource\n"
+            "source = PublicApiSource(endpoint='https://example.com')\n"
+        )
+        message = self.load("wrong_arguments", source)
+        self.assertIn("Integration module wrong_arguments failed while loading: TypeError:", message)
+        self.assertIn("'endpoint'", message)
+        self.assertIn("(wrong_arguments.py, line 2)", message)
+
+        message = self.load("bad_syntax", "matcher = (\n")
+        self.assertIn("failed while loading: SyntaxError:", message)
+        self.assertIn("(bad_syntax.py, line 1)", message)
 
 
 class IntegrationCliTest(unittest.TestCase):
