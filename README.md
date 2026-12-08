@@ -59,10 +59,11 @@ uv run --locked --offline --no-cache --env-file .env streamlit run career_agent/
 ## 验证
 
 ```powershell
-uv run --locked --offline --no-cache python -m unittest discover -s tests -v
+uv sync --locked
+uv run --locked --offline --no-cache python -m pytest -q
 ```
 
-测试覆盖显式选岗、换岗、失败重试、重启恢复、档案变更，以及从命令行加载独立的 B、C、D 适配器。适配器接入测试使用合成数据。
+`uv sync --locked` 会装上开发依赖 pytest，只需在第一次或依赖变化后运行。测试覆盖显式选岗、换岗、失败重试、重启恢复、档案变更、从命令行加载独立的 B、C、D 适配器，以及 B 的岗位匹配规则。测试使用合成数据。
 
 ## 模块接入
 
@@ -132,7 +133,7 @@ or call its confidential source endpoints. Review the portal Terms of Use and
 repository licence before redistribution or production use. Results retain a
 Careers@Gov application URL where its platform-specific URL can be constructed.
 
-Run tests with `python -m pytest -q`.
+Run the tests as described in 「验证」 above.
 
 ## B 模块第二轮匹配优化
 
@@ -142,11 +143,7 @@ Run tests with `python -m pytest -q`.
 2. **技能同义词归一化**：将 CV 与 JD 的常见表达映射到标准技能（例如 `cleaned survey data` -> `data cleaning`），但只有用户已确认的事实才会计入匹配。
 3. **可解释评分**：分数拆分为职位 40 分、技能 35 分、地点 15 分、经验/级别 10 分；排除标题明显不相关的岗位，并在目标为初级时排除高级岗位。展示 JD 技能覆盖数、匹配技能、事实 ID 证据、技能差距及薪资/签证未知状态。
 
-运行测试：
-
-```bash
-python -m pytest -q
-```
+运行测试：见上文「验证」。
 
 ### Matching fix round 2
 Data Analyst targets use explicit title-family rules; unrelated roles are not used to fill results. Junior/graduate/entry targets exclude recognized minimum experience above two years (a target-level policy, not a verified candidate experience calculation). Other roles use conservative full core-token matching. Required/optional skills use clause-level heuristics and 2:1 weighting. Citizenship/work authorization requirements are flagged for manual confirmation because the shared profile does not contain those fields. Search displays summaries; select displays the full description. Careers@Gov HTML is normalized to plain text. Synthetic fallback remains source-failure/empty-feed only and is explicitly labelled; a successful feed with no suitable matches returns no results. No shared contract changes. Rules are heuristic and not a comprehensive occupation taxonomy or eligibility parser. Existing cache and deduplication behavior is retained.
