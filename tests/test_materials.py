@@ -2,6 +2,7 @@ import sqlite3
 import unittest
 from contextlib import closing
 from dataclasses import replace
+from unittest.mock import patch
 
 from career_agent.contracts import AdapterError, CandidateFact, TargetContext
 from career_agent.demo_adapters import DEMO_MATCHES, DEMO_PROFILE
@@ -12,6 +13,25 @@ from career_agent.workflow import CareerWorkflow
 
 
 class MaterialsTests(unittest.TestCase):
+    def setUp(self):
+        # Never call a real model from the tests, even when a key is set in the environment.
+        self.enterContext(patch("career_agent.polishing.get_llm", return_value=None))
+
+    def test_pending_lists_only_requirements_capped(self):
+        description = (
+            "Singaporeans are at the heart of what we do. The Ministry empowers our people. "
+            "Proficiency in business intelligence tools (e.g. Tableau, Power BI). "
+            "Experience with cloud platforms (i.e. AWS) is a plus. "
+            "Degree in Statistics or Economics. Knowledge of Spark. Ability to write Java. "
+            "Familiarity with Kafka is desirable. Hands-on Docker work."
+        )
+        job = replace(DEMO_MATCHES[0].job, description=description)
+        draft = materials.generate(TargetContext(DEMO_PROFILE, job))
+        requirements = [p for p in draft.pending_items if not p.startswith("润色说明：")]
+        self.assertEqual(len(requirements), 5)
+        self.assertFalse(any("Singaporeans" in p or "empowers" in p for p in requirements))
+        self.assertIn("Proficiency in business intelligence tools (e.g. Tableau, Power BI).", requirements)
+
     def test_switch_job_and_reopen_saved_evidence(self):
         connection = self.enterContext(closing(sqlite3.connect(":memory:")))
         workflow = CareerWorkflow(*load_adapters("career_agent.materials"), SQLiteHistory(connection))
@@ -46,7 +66,7 @@ class MaterialsTests(unittest.TestCase):
         job = replace(DEMO_MATCHES[0].job, title="Chef", description="Bake sourdough.")
         draft = materials.generate(TargetContext(DEMO_PROFILE, job))
         self.assertEqual(len(draft.resume), 1)
-        self.assertIn("No keyword match", draft.pending_items[0])
+        self.assertIn("没有对得上的关键词", draft.pending_items[0])
         self.assertNotIn("sourdough", draft.cover_letter[0].text)
 
     def test_empty_profile_reports_adapter_error(self):

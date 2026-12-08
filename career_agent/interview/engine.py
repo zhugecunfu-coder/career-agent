@@ -39,6 +39,8 @@ def _render(record: QuestionRecord, index: int, total: int, job: Job, *, include
 
 def _feedback(evaluation: AnswerEvaluation) -> list[str]:
     lines = [f"Score so far: {evaluation.score}/4"]
+    if evaluation.method == "ai":
+        lines.append("Graded by: AI")  # model-judged feedback is labelled as such
     for title, items in (("Strengths", evaluation.strengths), ("To improve", evaluation.gaps),
                          ("Try this", evaluation.suggestions)):
         if items:
