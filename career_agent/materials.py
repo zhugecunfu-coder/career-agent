@@ -2,7 +2,7 @@
 
 import re
 
-from .polishing import polish
+from .polishing import NOTE_PREFIX, polish
 
 from .contracts import AdapterError, DraftLine, MaterialDraft, TargetContext
 
@@ -21,6 +21,16 @@ _FORMS = {
     "surveys": "survey", "presentations": "presentation", "summaries": "summary",
     "reconciled": "reconcile", "reconciliation": "reconcile",
 }
+# A JD sentence is listed as a requirement to confirm only when it reads like one.
+# Without this, agency introductions such as "Singaporeans are at the heart of what we do"
+# were listed as items the candidate had to prove.
+_REQUIREMENT_CUES = re.compile(
+    r"\b(?:experience (?:in|with)|experienced (?:in|with)|hands-on|proficien\w*|knowledge of"
+    r"|familiar\w*|understanding of|ability to|able to|skills? in|competen\w*|degree|diploma"
+    r"|certifi\w*|years? of|must|required|preferred|desirable|good to have)\b",
+    re.I,
+)
+MAX_PENDING = 5
 _ACTION_VERBS = set("""
     built cleaned developed designed created prepared maintained analysed analyzed
     reconciled tested implemented evaluated validated automated wrote presented
@@ -66,11 +76,15 @@ class EvidenceMaterials:
             # The contract requires grounded, nonempty materials. Keep the fallback
             # small and ask the reviewer to establish relevance.
             selected = [facts[0]]
-            pending.append("No keyword match. Confirm relevance or add a more relevant fact.")
-        for clause in re.split(r"(?<=[.!?])\s+|[;\n]+", job.description):
+            pending.append(NOTE_PREFIX + "你的经历和这个岗位没有对得上的关键词，先放了第一条经历，请确认它是否相关。")
+        requirements = []
+        for clause in re.split(r"(?<!e\.g\.)(?<!i\.e\.)(?<=[.!?])\s+|[;\n]+", job.description):
+            clause = clause.strip(" -•*\t")
             terms = _terms(clause)
-            if terms and terms.isdisjoint(available_terms):
-                pending.append(f"Can you provide a confirmed example for this JD item? {clause.strip()}")
+            if (terms and terms.isdisjoint(available_terms) and _REQUIREMENT_CUES.search(clause)
+                    and clause not in requirements):
+                requirements.append(clause)
+        pending.extend(requirements[:MAX_PENDING])
 
         resume = tuple(DraftLine(f.text.strip(), (f.fact_id,)) for f in selected)
         letter = []

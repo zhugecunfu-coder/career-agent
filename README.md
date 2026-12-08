@@ -54,7 +54,17 @@ uv run --locked --offline --no-cache --env-file .env python -m career_agent --in
 uv run --locked --offline --no-cache --env-file .env streamlit run career_agent/ui.py
 ```
 
-命令行启动时显示 `LLM: on (<模型名>)` 表示已启用，`LLM: off (...)` 表示正在使用规则版。各模块通过 `career_agent/llm.py` 的 `get_llm()` 调用模型；超时或输出无效时，工作流提示重试，模块也可用 `with_fallback` 退回规则版。每次调用的 token 用量记录在 `.career-agent-llm-usage.jsonl`，用于估算额度。`.env` 和用量记录都不进 Git，不要把密钥写进代码。
+命令行启动时显示 `LLM: on (<模型名>)` 表示已启用，`LLM: off (...)` 表示正在使用规则版。
+
+启用后模型做三件事，每件都有程序把关：
+
+| 功能 | 启用模型时 | 未配置或模型出错时 |
+|---|---|---|
+| 整理简历经历 | 模型从简历中整理经历，每条都要能在原文中找到 | 按行拆分 |
+| 润色简历要点 | 发送前遮盖姓名、联系方式和证件号；改了数字或没通过核实的句子保留原句 | 保留原句，页面注明没有改写 |
+| 批改面试回答 | 发送前遮盖联系方式；模型只判断答到了哪些要点，分数按答到的要点数计算 | 按规则打分 |
+
+各模块通过 `career_agent/llm.py` 的 `get_llm()` 调用模型，超时和出错的处理方式见 `docs/interfaces.md`。每次调用的 token 用量记录在 `.career-agent-llm-usage.jsonl`，用于估算额度。`.env` 和用量记录都不进 Git，不要把密钥写进代码。
 
 ## 验证
 

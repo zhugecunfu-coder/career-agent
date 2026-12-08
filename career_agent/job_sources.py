@@ -128,11 +128,13 @@ class CareersGovGitHubSource:
             else:
                 url = "https://jobs.careers.gov.sg/"
 
+            # The role comes first and the agency introduction last, so the start of the
+            # description (shown as a preview on the job card) says what the job is.
             content_parts = [
-                _html_to_text(_clean(row.get("agencyDescription"))),
                 _html_to_text(_clean(row.get("jobDescription"))),
                 _html_to_text(_clean(row.get("jobResponsibilities"))),
                 _html_to_text(_clean(row.get("jobRequirements"))),
+                _html_to_text(_clean(row.get("agencyDescription"))),
             ]
             metadata = [
                 ("Employment type", _clean(row.get("employmentType"))),

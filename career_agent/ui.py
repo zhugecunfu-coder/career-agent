@@ -29,6 +29,7 @@ from career_agent.contracts import (
 from career_agent.demo_adapters import DEMO_PROFILE
 from career_agent.integration import IntegrationError, load_adapters
 from career_agent.llm import get_llm
+from career_agent.polishing import NOTE_PREFIX
 from career_agent.profile_intake import ResumeReadError, extract_facts, read_resume
 from career_agent.storage import SQLiteHistory
 from career_agent.workflow import CareerWorkflow, ProgressStep, StepState, WorkflowError
@@ -70,9 +71,16 @@ SCORE_REASON_LABEL = "综合匹配评分"
 DESCRIPTION_PREVIEW_CHARS = 220
 
 
+SKILL_REASON_LABEL = "已确认技能匹配"
+
+
 def _split_reasons(reasons) -> tuple[str | None, list[str], list[str]]:
-    """把匹配理由分成 (综合评分, 卡片上显示的, 收进明细的)。"""
-    score, main, details = None, [], []
+    """把匹配理由分成 (综合评分, 「你具备」里列的技能, 收进「评分明细」的各项得分)。
+
+    「你具备」只列你经历里有、岗位也要求的技能；职位、地点、经验这些是打分结果，
+    不是你具备的东西，所以都放进评分明细。
+    """
+    score, card, other, have = None, [], [], []
     for reason in reasons:
         text = str(reason)
         label = text.split("：", 1)[0]
@@ -80,14 +88,31 @@ def _split_reasons(reasons) -> tuple[str | None, list[str], list[str]]:
             found = re.search(r"(\d+)/100", text)
             score = f"{found.group(1)}/100" if found else None
             if score is None:
-                details.append(text)
+                other.append(text)
         elif label in CARD_REASON_LABELS:
-            main.append(text)
+            card.append(text)
+            if label == SKILL_REASON_LABEL:
+                found = re.search(r"；匹配：(.+?)）\s*$", text)
+                if found and found.group(1).strip() != "无":
+                    have = [s.strip() for s in found.group(1).split(",") if s.strip()]
         else:
-            details.append(text)
-    if not main:  # 认不出任何标签：全部显示在卡片上
-        return score, details, []
-    return score, main, details
+            other.append(text)
+    if not card:  # 认不出任何标签（例如换了岗位模块）：全部显示在卡片上，内容不会丢
+        return score, other, []
+    return score, have, card + other
+
+
+# 「需要核实」标签已经列出的字段，岗位模块在缺口里又写了一遍；卡片上只保留标签。
+UNKNOWN_FIELD_GAPS = {
+    "location": "基础工作地点未知", "preferred_area": "具体工作区域未知",
+    "monthly_salary_sgd": "薪资未知", "visa_sponsorship": "签证担保未知",
+    "citizenship_eligibility": "公民身份", "work_authorization": "工作许可",
+}
+
+
+def _real_gaps(gaps, unknown_fields) -> list[str]:
+    repeated = [UNKNOWN_FIELD_GAPS[f] for f in unknown_fields if f in UNKNOWN_FIELD_GAPS]
+    return [g for g in gaps if not any(key in g for key in repeated)]
 
 
 def _line_list(title: str, items, kind: str) -> str:
@@ -195,24 +220,15 @@ def _forget_team_modules() -> None:
             sys.modules.pop(name, None)
 
 
-def _init_workflow(adapter_module: str | None, extra_sources: list | None = None) -> CareerWorkflow:
-    """Load the team's adapters (or the built-in samples when no module is given).
-
-    Questions a user imports by hand are added to the team's question bank through the
-    module's build_interviews(), so they work alongside the team's own questions.
-    """
-    # Version counter changes whenever manually imported interview sources change.
-    source_version = st.session_state.get("interview_source_version", 0)
+def _init_workflow(adapter_module: str | None) -> CareerWorkflow:
+    """Load the team's adapters (or the built-in samples when no module is given)."""
     # id(CareerWorkflow) changes when Streamlit reloads edited code, so a new workflow is built
     # instead of mixing old and new classes (which shows as "invalid question" errors).
-    key = f"workflow::{adapter_module or 'samples'}::srcver={source_version}::{id(CareerWorkflow)}"
+    key = f"workflow::{adapter_module or 'samples'}::{id(CareerWorkflow)}"
     if key not in st.session_state:
         if adapter_module:
             _forget_team_modules()  # re-import them against the current code
         matcher, materials, interviews = load_adapters(adapter_module or None)
-        build_interviews = getattr(sys.modules.get(adapter_module or ""), "build_interviews", None)
-        if extra_sources and callable(build_interviews):
-            interviews = build_interviews(extra_sources)
         history = SQLiteHistory(_get_connection())
         st.session_state[key] = CareerWorkflow(matcher, materials, interviews, history)
     return st.session_state[key]
@@ -383,6 +399,26 @@ def _first_open_step(steps: tuple[ProgressStep, ...]) -> ProgressStep | None:
     return next((s for s in steps if s.state is not StepState.DONE), None)
 
 
+# Notes from career_agent/polishing.py. The first group means nothing was rewritten;
+# "第 N 条…" means that one line kept its original wording.
+POLISH_SKIPPED_NOTES = ("未安装 OpenAI SDK", "未配置 OpenAI", "模型暂时不可用")
+POLISH_KEPT_LINE_NOTE = "第 "
+
+
+def _materials_summary(draft) -> str:
+    """Say how many resume lines were actually rewritten, from the notes polishing leaves."""
+    total = len(draft.resume)
+    notes = [i[len(NOTE_PREFIX):] for i in draft.pending_items if i.startswith(NOTE_PREFIX)]
+    if any(note.startswith(POLISH_SKIPPED_NOTES) for note in notes):
+        return f"整理了 {total} 条简历要点（未改写，保留原句），每条都标了经历依据"
+    kept = sum(1 for note in notes if note.startswith(POLISH_KEPT_LINE_NOTE))
+    if kept >= total:
+        return f"整理了 {total} 条简历要点（改写都没通过核实，保留原句），每条都标了经历依据"
+    if kept:
+        return f"润色了 {total - kept} 条简历要点，{kept} 条保留原句，每条都标了经历依据"
+    return f"润色了 {total} 条简历要点，每条都标了经历依据"
+
+
 def _run_agent(workflow: CareerWorkflow, plan: list[ProgressStep]) -> None:
     """依次执行低风险步骤，实时显示进度；遇到需要用户决定的步骤就停下。"""
     done: list[str] = []
@@ -398,9 +434,7 @@ def _run_agent(workflow: CareerWorkflow, plan: list[ProgressStep]) -> None:
                 elif step.key == "materials":
                     saved = workflow.generate_materials()
                     st.session_state["current_material_id"] = saved.material_id
-                    done.append(
-                        f"润色了 {len(saved.draft.resume)} 条简历要点，每条都标了经历依据"
-                    )
+                    done.append(_materials_summary(saved.draft))
                 elif step.key == "interview":
                     workflow.start_interview()
                     done.append("准备好了第一道面试题")
@@ -498,8 +532,11 @@ def _render_resume_review(workflow: CareerWorkflow, profile: ConfirmedProfile, j
         f"Agent 从你的 {len(profile.facts)} 条经历里，挑出了和「{job.title}」最相关的 {len(lines)} 条。"
         "每一条都可以选择用润色版、保留原文，或者自己改。"
     )
-    if lines and all(line["text"].strip() == _original(line).strip() for line in lines):
-        st.caption("ℹ️ 改写功能正在接入，目前润色版与原文相同。")
+    # 润色模块把「为什么保留原句」这类说明和岗位要求放在同一个列表里，用前缀区分。
+    notes = [i[len(NOTE_PREFIX):] for i in draft["pending_items"] if i.startswith(NOTE_PREFIX)]
+    requirements = [i for i in draft["pending_items"] if not i.startswith(NOTE_PREFIX)]
+    for note in notes:
+        st.caption("ℹ️ " + note)
 
     head_l, head_r = st.columns(2)
     head_l.markdown("**📄 你的简历原文**")
@@ -527,11 +564,11 @@ def _render_resume_review(workflow: CareerWorkflow, profile: ConfirmedProfile, j
                 text = line["text"]
             final_lines.append(DraftLine(text or line["text"], tuple(line["fact_ids"])))
 
-    if draft["pending_items"]:
+    if requirements:
         with st.container(border=True):
             st.markdown("**❓ 岗位要求了、但你的经历里还没写到的**")
             st.caption("Agent 不会替你编这些内容。如果你确实有相关经历，把它写进简历后点左侧「重新上传简历」，再重新润色。")
-            for item in draft["pending_items"]:
+            for item in requirements:
                 st.markdown(f"- {html.escape(item)}")
 
     st.write("")
@@ -666,7 +703,7 @@ def _question_badge(source: str) -> str:
 
 def _parse_feedback(feedback: str) -> dict:
     """面试模块的反馈文本拆成分数和三类条目。"""
-    out = {"score": None, "Strengths": [], "To improve": [], "Try this": []}
+    out = {"score": None, "ai": False, "Strengths": [], "To improve": [], "Try this": []}
     section = None
     for raw in feedback.splitlines():
         line = raw.strip()
@@ -675,6 +712,8 @@ def _parse_feedback(feedback: str) -> dict:
         m = re.match(r"Score so far: (\d)/4", line)
         if m:
             out["score"] = int(m[1])
+        elif line == "Graded by: AI":
+            out["ai"] = True
         elif line.rstrip(":") in ("Strengths", "To improve", "Try this"):
             section = line.rstrip(":")
         elif line.startswith("- ") and section:
@@ -693,6 +732,8 @@ def _render_turn(turn, number: int) -> None:
         st.markdown(f"🗣️ **你的回答：** {html.escape(answer)}")
         if fb["score"] is not None:
             st.markdown(f"**批改：{fb['score']} / 4 分**")
+            if fb["ai"]:
+                st.caption("🤖 由 OpenAI 判断答到了哪些要点并写反馈，分数按答到的要点数计算，仅供参考。")
         cols = st.columns(2)
         if fb["Strengths"]:
             cols[0].markdown("✅ **做得好**\n" + "\n".join(f"- {html.escape(x)}" for x in fb["Strengths"]))
@@ -740,7 +781,7 @@ def _render_interview_report(rep: dict) -> None:
                     st.caption("主要问题：" + _zh(q["top_gap"]))
 
 
-def _render_interview(workflow: CareerWorkflow, job, extra_sources: list) -> None:
+def _render_interview(workflow: CareerWorkflow, job) -> None:
     """模拟面试：开始 → 逐题作答并批改 → 整轮报告。"""
     log: list = st.session_state.setdefault("interview_chat_log", {}).setdefault(job.job_id, [])
     prompt = workflow.pending_interview_question
@@ -831,28 +872,6 @@ def _render_interview(workflow: CareerWorkflow, job, extra_sources: list) -> Non
                               key="interview_report_pick")
             _render_interview_report(labels[picked])
 
-    with st.expander("开发测试：手工导入面经题目", expanded=False):
-        st.caption(
-            "每行一个字段：`Q`（题目）、`Type`（类型）、`Company`（公司）、`Source`（来源）、"
-            "`Citation`（出处说明）或 `URL`（链接）。必须写明来源，以及链接或出处说明之一。"
-        )
-        manual_raw = st.text_area(
-            "面经录入块", height=130,
-            value="Q: How do you validate a weekly SQL dashboard?\nType: technical\n"
-                  "Company: Example Retail Analytics\nSource: Candidate report\nCitation: Interview notes, 2026-11",
-        )
-        if st.button("导入这组面经到题库"):
-            try:
-                from career_agent.interview import ManualImportSource
-
-                extra_sources.append(ManualImportSource.from_text(manual_raw))
-                st.session_state["interview_source_version"] = st.session_state.get("interview_source_version", 0) + 1
-                for k in [k for k in st.session_state if k.startswith("workflow::")]:
-                    del st.session_state[k]
-                _flash("已导入到题库。点「↻ 重新开始面试」或「再练一轮」即可抽到。")
-                st.rerun()
-            except Exception as err:
-                st.error(f"导入失败：{err}")
 
 
 def _evidence_line(idx: int, line: dict, evidence: dict[str, dict]) -> None:
@@ -1768,8 +1787,6 @@ def main() -> None:
     </style>
     """, unsafe_allow_html=True)
 
-    extra_interview_sources: list = st.session_state.setdefault("manual_interview_sources", [])
-
     # 侧边栏：品牌、页面导航，最下面是重新上传简历
     with st.sidebar:
         st.markdown(f'<div class="brand-title">{LOGO_SVG}Career Agent</div><div class="brand-caption">SC6117 · CAREER WORKSPACE</div>', unsafe_allow_html=True)
@@ -1785,7 +1802,7 @@ def main() -> None:
         st.caption("求职过程中的每一步，都有迹可循。")
 
     try:
-        workflow = _init_workflow(TEAM_MODULE, extra_interview_sources)
+        workflow = _init_workflow(TEAM_MODULE)
     except IntegrationError as err:
         st.error(f"加载全组模块失败：{err}")
         st.stop()
@@ -1882,7 +1899,7 @@ def main() -> None:
                 c_info, c_act = st.columns([4.2, 1.2])
                 with c_info:
                     st.markdown(f"### {job.title} — {job.company} · {_location_text(job.location)}")
-                    score, main_reasons, detail_reasons = _split_reasons(match.match_reasons)
+                    score, have_skills, detail_reasons = _split_reasons(match.match_reasons)
                     tags = ""
                     if score:
                         tags += (f'<span class="score-pill">匹配评分 {score}</span>'
@@ -1896,8 +1913,8 @@ def main() -> None:
                         with st.expander("查看完整岗位描述"):
                             st.write(job.description)
                     st.markdown(
-                        _line_list("✅ 你具备", main_reasons or ("暂无",), "have")
-                        + _line_list("⚠️ 你还缺少", match.gaps or ("暂未发现",), "gap")
+                        _line_list("✅ 你具备", have_skills or ("暂未匹配到岗位要求的技能",), "have")
+                        + _line_list("⚠️ 你还缺少", _real_gaps(match.gaps, match.unknown_fields) or ("暂未发现",), "gap")
                         + _chip_row(
                             "❓ 需要核实",
                             [_label(f, UNKNOWN_FIELD_LABELS) for f in match.unknown_fields] or ["无"],
@@ -1953,7 +1970,7 @@ def main() -> None:
                 args=("岗位发现",),
             )
         else:
-            _render_interview(workflow, selected_job, extra_interview_sources)
+            _render_interview(workflow, selected_job)
 
     # ==================== 投递追踪 ====================
     elif page == "投递追踪":
