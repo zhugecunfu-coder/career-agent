@@ -50,12 +50,73 @@ DIMENSION_LABELS = {
 }
 
 
-UNKNOWN_FIELD_LABELS = {"monthly_salary_sgd": "月薪", "visa_sponsorship": "签证担保"}
+# 岗位模块标出的待核实项：有的是招聘信息没写，有的是岗位有要求但档案里没确认。
+UNKNOWN_FIELD_LABELS = {
+    "monthly_salary_sgd": "月薪", "visa_sponsorship": "签证担保", "location": "工作地点",
+    "preferred_area": "具体工作区域", "citizenship_eligibility": "公民身份要求",
+    "work_authorization": "工作许可要求",
+}
 
 
 def _chip_row(title: str, items, kind: str) -> str:
     chips = "".join(f'<span class="chip chip-{kind}">{html.escape(str(i))}</span>' for i in items)
     return f'<div class="chip-row"><span class="chip-title">{title}</span>{chips}</div>'
+
+
+# 岗位卡片：B 的匹配理由形如「标签：内容」。下面这些放在卡片上，其余收进「评分明细」。
+# 认不出标签时（例如换了岗位模块或改了措辞）全部逐条显示，内容不会丢。
+CARD_REASON_LABELS = ("职位名称匹配", "已确认技能匹配", "地点匹配", "经验/级别匹配")
+SCORE_REASON_LABEL = "综合匹配评分"
+DESCRIPTION_PREVIEW_CHARS = 220
+
+
+def _split_reasons(reasons) -> tuple[str | None, list[str], list[str]]:
+    """把匹配理由分成 (综合评分, 卡片上显示的, 收进明细的)。"""
+    score, main, details = None, [], []
+    for reason in reasons:
+        text = str(reason)
+        label = text.split("：", 1)[0]
+        if label == SCORE_REASON_LABEL:
+            found = re.search(r"(\d+)/100", text)
+            score = f"{found.group(1)}/100" if found else None
+            if score is None:
+                details.append(text)
+        elif label in CARD_REASON_LABELS:
+            main.append(text)
+        else:
+            details.append(text)
+    if not main:  # 认不出任何标签：全部显示在卡片上
+        return score, details, []
+    return score, main, details
+
+
+def _line_list(title: str, items, kind: str) -> str:
+    """一条一行的列表，用于「你具备」「你还缺少」。"""
+    rows = "".join(f"<li>{html.escape(str(i))}</li>" for i in items)
+    return f'<div class="line-list line-{kind}"><div class="line-title">{title}</div><ul>{rows}</ul></div>'
+
+
+def _preview(text: str, limit: int = DESCRIPTION_PREVIEW_CHARS) -> str:
+    """岗位描述的开头几行，在词边界截断。"""
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0] if " " in text[:limit] else text[:limit]
+    return cut.rstrip(",.;:，。；：") + " …"
+
+
+# 岗位没写地点时，岗位模块给的占位文字。岗位数据源只有新加坡的岗位，所以显示成新加坡。
+UNKNOWN_LOCATIONS = {"", "unknown", "location not specified", "not specified", "n/a", "none", "null", "-"}
+
+
+def _location_text(location: str) -> str:
+    if location.strip().casefold() in UNKNOWN_LOCATIONS:
+        return "新加坡（具体地点未写明）"
+    return location
+
+
+def _is_synthetic_job(job) -> bool:
+    return job.source_url.startswith("https://example.com/") or "(synthetic)" in job.company.casefold()
 
 
 def _label(value: object, labels: dict[str, str]) -> str:
@@ -120,6 +181,20 @@ def _get_connection() -> sqlite3.Connection:
 TEAM_MODULE = "team_adapters"  # the same module as `python -m career_agent --integration team_adapters`
 
 
+def _forget_team_modules() -> None:
+    """Drop the team's modules in the repository root, such as team_adapters and team_job_search.
+
+    When code in career_agent/ changes, Streamlit reloads that package but keeps modules
+    outside it. team_job_search would then still return the old result classes, and the
+    workflow would reject its matches ("岗位搜索返回的结果不能用"). Importing them again
+    makes them use the current classes.
+    """
+    for name, module in list(sys.modules.items()):
+        path = getattr(module, "__file__", None)
+        if path and Path(path).resolve().parent == ROOT_DIR:
+            sys.modules.pop(name, None)
+
+
 def _init_workflow(adapter_module: str | None, extra_sources: list | None = None) -> CareerWorkflow:
     """Load the team's adapters (or the built-in samples when no module is given).
 
@@ -133,7 +208,7 @@ def _init_workflow(adapter_module: str | None, extra_sources: list | None = None
     key = f"workflow::{adapter_module or 'samples'}::srcver={source_version}::{id(CareerWorkflow)}"
     if key not in st.session_state:
         if adapter_module:
-            sys.modules.pop(adapter_module, None)  # re-import it against the current code
+            _forget_team_modules()  # re-import them against the current code
         matcher, materials, interviews = load_adapters(adapter_module or None)
         build_interviews = getattr(sys.modules.get(adapter_module or ""), "build_interviews", None)
         if extra_sources and callable(build_interviews):
@@ -455,7 +530,7 @@ def _render_resume_review(workflow: CareerWorkflow, profile: ConfirmedProfile, j
     if draft["pending_items"]:
         with st.container(border=True):
             st.markdown("**❓ 岗位要求了、但你的经历里还没写到的**")
-            st.caption("Agent 不会替你编这些内容。如果你确实有相关经历，把它写进简历后点左侧「↻ 重新上传简历」，再重新润色。")
+            st.caption("Agent 不会替你编这些内容。如果你确实有相关经历，把它写进简历后点左侧「重新上传简历」，再重新润色。")
             for item in draft["pending_items"]:
                 st.markdown(f"- {html.escape(item)}")
 
@@ -949,17 +1024,14 @@ def _render_application_card(
                              height=230, key=f"email_{job_id}")
 
 
-# 新手引导第 1 页的岗位方向。大类用中文，具体岗位用英文，因为岗位描述和搜索都是英文。
+# 新手引导第 1 页的岗位方向。产品定位是「在新加坡找初级科技与数据类岗位的学生」，
+# 只列岗位数据源里有足够初级岗位的两个方向；每个选项都要在当前数据里搜得到岗位。
+# 大类用中文，具体岗位用英文，因为岗位描述和搜索都是英文。Junior 放在最前，按学生的级别筛选。
 ROLE_GROUPS = {
-    "数据分析与数据科学": ("Data Analyst", "Junior Data Analyst", "Business Intelligence Analyst",
-                    "Data Scientist", "Data Engineer"),
-    "软件开发": ("Software Engineer", "Backend Engineer", "Frontend Engineer", "Machine Learning Engineer"),
-    "产品": ("Product Manager", "Product Analyst"),
-    "商业分析与咨询": ("Business Analyst", "Operations Analyst", "Consultant"),
-    "市场": ("Marketing Analyst", "Digital Marketing Executive"),
-    "金融": ("Financial Analyst", "Risk Analyst", "Quantitative Analyst"),
+    "数据分析与数据科学": ("Junior Data Analyst", "Data Analyst", "Data Scientist", "Data Engineer"),
+    "软件开发与 IT": ("Junior Software Engineer", "Software Engineer", "Cloud Engineer", "AI Engineer"),
 }
-CITY_OPTIONS = ("Singapore", "Kuala Lumpur", "Hong Kong", "Shanghai", "Remote")
+TARGET_CITY = "Singapore"  # 岗位数据源只有新加坡的岗位
 VISA_CHOICES = {"暂不确定": None, "需要": True, "不需要": False}
 
 ONBOARDING_CSS = """
@@ -994,8 +1066,9 @@ ONBOARDING_CSS = """
   background:rgba(255,255,255,.6); color:#52697e; border:1px solid rgba(17,17,17,.08);}
 .onb-steps span.on {background:#29465e; color:#ffffff;}
 .st-key-onb_form {
-  margin-left:38.2vw; width:61.8vw; min-height:100vh; box-sizing:border-box;
-  padding:32px 8vw 48px; justify-content:flex-start; background:#ffffff;
+  /* 100% rather than 100vw: vw includes the scrollbar, which made the page 10px too wide. */
+  margin-left:38.2vw; width:calc(100% - 38.2vw); min-height:100vh; box-sizing:border-box;
+  padding:32px 7.5vw 48px; justify-content:flex-start; background:#ffffff;
   padding-top:28px;
   transform:translateY(-40px);
 }
@@ -1178,7 +1251,7 @@ def _render_onboarding_experience(workflow: CareerWorkflow, profile: ConfirmedPr
                        "里面可能混有姓名、标题这类不是经历的行，建议配置 OpenAI 后重新上传。")
         else:
             message = (f"AI 提取这次没有成功，已按行拆分出 {len(extraction.facts)} 条经历。"
-                       "可以稍后点左侧「↻ 重新上传简历」再试一次。")
+                       "可以稍后点左侧「重新上传简历」再试一次。")
         _finish_onboarding(workflow, profile, extraction.facts, message, kind="success" if extraction.used_model else "info")
 
 
@@ -1220,7 +1293,7 @@ def _render_onboarding_role(workflow: CareerWorkflow, profile: ConfirmedProfile 
     saved = st.session_state.get("onboarding_prefs") or (profile.preferences if profile else None)
     _onboarding_left(
         1, "先告诉我，<b>你想找什么样的岗位？</b>",
-        "我会按这个方向帮你筛选岗位、定制简历和求职信、准备模拟面试。每一步都可以返回修改。",
+        "我会按这个方向帮你筛选新加坡的初级岗位、润色简历、准备模拟面试。目前支持数据和软件两类方向。",
     )
     with st.container(key="onb_form"):
         groups = list(ROLE_GROUPS)
@@ -1244,14 +1317,8 @@ def _render_onboarding_role(workflow: CareerWorkflow, profile: ConfirmedProfile 
         ).strip()
         role = typed or role
 
-        cities = list(CITY_OPTIONS)
-        saved_city = saved.location if saved else "Singapore"
-        if saved_city not in cities:
-            cities.append(saved_city)
-        city = st.selectbox(
-            "目标城市 *", cities, index=cities.index(saved_city),
-            accept_new_options=True, help="列表里没有的城市可以直接输入",
-        )
+        st.text_input("目标城市", value=TARGET_CITY, disabled=True,
+                      help="岗位数据来自新加坡的招聘平台，目前只支持新加坡")
         visa_labels = list(VISA_CHOICES)
         saved_visa = next(
             (k for k, v in VISA_CHOICES.items() if saved and v == saved.needs_visa_sponsorship), "暂不确定"
@@ -1263,6 +1330,7 @@ def _render_onboarding_role(workflow: CareerWorkflow, profile: ConfirmedProfile 
             "最低月薪（新币，选填，0 表示不限）", min_value=0, step=100,
             value=(saved.minimum_monthly_salary_sgd or 0) if saved else 0,
         )
+        st.caption("多数公开岗位没有写薪资和签证信息。这两项只在岗位写明时用来筛选，没写的会标为「需要核实」。")
         st.write("")
         _, mid, _ = st.columns([1, 1.4, 1])
         go = mid.button(
@@ -1273,7 +1341,7 @@ def _render_onboarding_role(workflow: CareerWorkflow, profile: ConfirmedProfile 
             st.caption("选择一个岗位方向和具体岗位后，就可以进入下一步。")
         if go and role:
             st.session_state["onboarding_prefs"] = JobPreferences(
-                role, (city or "Singapore").strip(), int(salary) if salary else None, VISA_CHOICES[visa],
+                role, TARGET_CITY, int(salary) if salary else None, VISA_CHOICES[visa],
             )
             st.session_state["onboarding_step"] = 2
             st.rerun()
@@ -1319,6 +1387,14 @@ LOGO_SVG = (
 def _go_to_page(page_name: str) -> None:
     """Navigate safely via callback before the radio widget is instantiated."""
     st.session_state["workspace_page"] = page_name
+
+
+NAV_KEY = "nav_radio"
+
+
+def _on_nav_change() -> None:
+    """The user clicked the sidebar nav: record the new page before the script runs."""
+    st.session_state["workspace_page"] = st.session_state[NAV_KEY]
 
 
 def _flash(message: str, kind: str = "success") -> None:
@@ -1671,6 +1747,18 @@ def main() -> None:
     .chip-unknown {background:#f1f5f9;border-color:#dce6ee;color:#6c8194;}
     .chip-row {margin:4px 0 8px;}
     .chip-row .chip-title {font-size:.8rem;color:#6c8194;margin-right:6px;font-weight:650;}
+    .score-row {display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:-4px 0 10px;}
+    .score-pill {background:var(--ink-strong); color:#fff; border-radius:999px; padding:3px 12px;
+      font-size:.86rem; font-weight:650;}
+    .score-note {font-size:.78rem; color:var(--muted);}
+    .line-list {margin:6px 0 8px;}
+    .line-list .line-title {font-size:.8rem; color:#6c8194; font-weight:650; margin-bottom:2px;}
+    .line-list ul {margin:0; padding-left:1.1rem;}
+    .line-list li {font-size:.86rem; line-height:1.55; margin:1px 0;}
+    .line-have li::marker {color:var(--accent);}
+    .line-have li {color:#36546d;}
+    .line-gap li::marker {color:#a7b9c9;}
+    .line-gap li {color:#5a7084;}
 
     @media(max-width:760px) {
       .block-container {padding-top:1rem;}
@@ -1731,16 +1819,18 @@ def main() -> None:
     selected_job = workflow.selected_job
     steps = workflow.progress()
     page_states = {STEP_PAGES[s.key]: s.state for s in steps}
-    # 当前页面记在 workspace_page 里，导航只负责显示和切换。导航文字带有状态图标，
-    # 图标变化时 Streamlit 会把它当成新控件；用 index 恢复，就不会跳回第一页。
+    # 当前页面记在 workspace_page 里。导航用固定的 key，不传 index：index 一变，
+    # Streamlit 就当它是新控件，用户点的那一下会被丢掉，要点两次才能切页。
+    # 用户点导航时由 _on_nav_change 先改 workspace_page；程序跳页时在这里同步导航的选中项。
     current_page = st.session_state.get("workspace_page", pages[0])
     if current_page not in pages:  # 例如旧版本留下的「工作台概览」
         current_page = pages[0]
+    # 每次都写一遍：从引导页回来时导航是重新画的，Streamlit 留着旧值却不会推给页面，
+    # 不写的话导航会停在第一项，和实际页面对不上。
+    st.session_state[NAV_KEY] = current_page
     with nav_slot:
-        page = st.radio(
-            "导航", pages, index=pages.index(current_page), label_visibility="collapsed",
-            format_func=lambda p: p,
-        )
+        page = st.radio("导航", pages, key=NAV_KEY, label_visibility="collapsed",
+                        on_change=_on_nav_change)
     st.session_state["workspace_page"] = page
 
     # 进入岗位发现页时，按引导里填的方向和经历自动列出岗位；档案改了会重新搜索。
@@ -1763,7 +1853,7 @@ def main() -> None:
     _render_stepper(steps, page)
     _render_agent_card(workflow, steps, page, searched=bool(st.session_state.get("last_matches")))
     if _is_demo_profile(profile):
-        st.info("当前使用示例档案（演示用）。点左侧「↻ 重新上传简历」，换成你自己的简历。")
+        st.info("当前使用示例档案（演示用）。点左侧「重新上传简历」，换成你自己的简历。")
     if selected_job:
         st.markdown(
             '<div class="job-banner">当前岗位　'
@@ -1782,7 +1872,7 @@ def main() -> None:
 
         matches = st.session_state.get("last_matches", ())
         if not matches:
-            st.info("暂时没有找到匹配的岗位。可以点「↻ 重新搜索岗位」，或点左侧「↻ 重新上传简历」调整求职方向。")
+            st.info("暂时没有找到匹配的岗位。可以点「↻ 重新搜索岗位」，或点左侧「重新上传简历」调整求职方向。")
         elif all(m.job.source_url.startswith("https://example.com/") for m in matches):
             st.caption("🧪 目前是示例岗位（合成数据），按你的经历关键词排序。接入真实岗位来源后会自动替换。")
         for match in matches:
@@ -1791,18 +1881,33 @@ def main() -> None:
             with st.container(border=True):
                 c_info, c_act = st.columns([4.2, 1.2])
                 with c_info:
-                    st.markdown(f"### {job.title} — {job.company} (`{job.location}`)")
-                    st.write(job.description)
+                    st.markdown(f"### {job.title} — {job.company} · {_location_text(job.location)}")
+                    score, main_reasons, detail_reasons = _split_reasons(match.match_reasons)
+                    tags = ""
+                    if score:
+                        tags += (f'<span class="score-pill">匹配评分 {score}</span>'
+                                 '<span class="score-note">按规则计算，不代表录用概率</span>')
+                    if _is_synthetic_job(job):
+                        tags += '<span class="chip chip-unknown">🧪 合成数据</span>'
+                    if tags:
+                        st.markdown(f'<div class="score-row">{tags}</div>', unsafe_allow_html=True)
+                    st.write(_preview(job.description))
+                    if len(" ".join(job.description.split())) > DESCRIPTION_PREVIEW_CHARS:
+                        with st.expander("查看完整岗位描述"):
+                            st.write(job.description)
                     st.markdown(
-                        _chip_row("✅ 你具备", match.match_reasons, "have")
-                        + _chip_row("⚠️ 你还缺少", match.gaps or ("暂未发现",), "gap")
+                        _line_list("✅ 你具备", main_reasons or ("暂无",), "have")
+                        + _line_list("⚠️ 你还缺少", match.gaps or ("暂未发现",), "gap")
                         + _chip_row(
-                            "❓ 招聘信息没写明",
+                            "❓ 需要核实",
                             [_label(f, UNKNOWN_FIELD_LABELS) for f in match.unknown_fields] or ["无"],
                             "unknown",
                         ),
                         unsafe_allow_html=True,
                     )
+                    if detail_reasons:
+                        with st.expander("评分明细"):
+                            st.markdown("\n".join(f"- {r}" for r in detail_reasons))
                     st.markdown(f"[查看原始招聘链接]({job.source_url})")
                 with c_act:
                     st.write("")

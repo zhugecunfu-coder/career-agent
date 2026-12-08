@@ -70,7 +70,7 @@ def score_answer(question: str, answer: str) -> dict:
     return with_fallback(model, rules)
 ```
 
-命令行启动时显示 `LLM: on (gpt-4o-mini)` 表示已启用，网页侧边栏的「适配器设置」中也会显示同样的状态。
+命令行启动时显示 `LLM: on (gpt-4o-mini)` 表示已启用，`LLM: off (...)` 表示正在使用规则版。
 
 ## 共用输入输出样例
 
@@ -93,7 +93,7 @@ def score_answer(question: str, answer: str) -> dict:
 from team_job_search import matcher
 ```
 
-命令行用 `--integration team_adapters` 加载它，网页侧边栏「适配器设置」中的「全组集成模块名」填 `team_adapters` 效果相同。
+命令行用 `--integration team_adapters` 加载它，网页启动时也固定加载这个模块，不需要另外设置。
 
 `matcher`、`materials` 和 `interviews` 分别是满足 B、C、D 接口的实例。可以逐个导出，未导出的模块使用内置样例。使用自定义档案时必须导出 `matcher`。
 
