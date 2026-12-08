@@ -1,0 +1,58 @@
+[
+  {
+    "job_id": "mock-sg-data-analyst-001",
+    "company": "Meridian Retail Labs (Synthetic)",
+    "title": "Junior Data Analyst",
+    "location": "Singapore",
+    "description": "Support retail analytics and weekly reporting. Requirements: SQL, Python, pandas, dashboard development and data cleaning. Fresh graduates and university project experience welcome. Salary and visa sponsorship details were not provided in this synthetic listing.",
+    "source_url": "https://example.com/synthetic-jobs/meridian-data-analyst-001"
+  },
+  {
+    "job_id": "mock-sg-business-analyst-002",
+    "company": "Lion City Digital (Synthetic)",
+    "title": "Graduate Business Analyst",
+    "location": "Singapore",
+    "description": "Work with business stakeholders, document requirements, analyse operational data and prepare reports. Skills: Excel, SQL, communication and problem solving. Salary and visa sponsorship are not stated.",
+    "source_url": "https://example.com/synthetic-jobs/lion-business-analyst-002"
+  },
+  {
+    "job_id": "mock-sg-python-analyst-003",
+    "company": "Orchid Insights (Synthetic)",
+    "title": "Data Operations Associate",
+    "location": "Singapore",
+    "description": "Clean, validate and reconcile datasets using Python and pandas. Build recurring reports and investigate data quality issues. SQL is preferred. Salary and visa sponsorship are not stated.",
+    "source_url": "https://example.com/synthetic-jobs/orchid-data-ops-003"
+  },
+  {
+    "job_id": "mock-sg-marketing-004",
+    "company": "Harbour Marketing Studio (Synthetic)",
+    "title": "Digital Marketing Executive",
+    "location": "Singapore",
+    "description": "Plan social media campaigns, create marketing content and analyse campaign performance. Experience with SEO and paid media preferred. Salary and visa sponsorship are not stated.",
+    "source_url": "https://example.com/synthetic-jobs/harbour-marketing-004"
+  },
+  {
+    "job_id": "mock-sg-bi-005",
+    "company": "Northstar Systems (Synthetic)",
+    "title": "Junior Business Intelligence Analyst",
+    "location": "Singapore",
+    "description": "Prepare dashboards, query data with SQL, automate data preparation with Python and communicate insights. Power BI experience is advantageous. Salary and visa sponsorship are not stated.",
+    "source_url": "https://example.com/synthetic-jobs/northstar-bi-005"
+  },
+  {
+    "job_id": "mock-sg-finance-006",
+    "company": "Civic Finance Group (Synthetic)",
+    "title": "Finance Analyst",
+    "location": "Singapore",
+    "description": "Support budgeting, financial modelling and monthly variance analysis. Strong accounting knowledge and advanced Excel required. Salary and visa sponsorship are not stated.",
+    "source_url": "https://example.com/synthetic-jobs/civic-finance-006"
+  },
+  {
+    "job_id": "mock-sg-remote-data-007",
+    "company": "Atlas Cloud Research (Synthetic)",
+    "title": "Remote Data Research Assistant",
+    "location": "Remote - Singapore eligible",
+    "description": "Collect, clean and analyse research datasets. Python, pandas and clear written reporting are useful. Must be eligible to work remotely from Singapore. Salary and visa sponsorship are not stated.",
+    "source_url": "https://example.com/synthetic-jobs/atlas-research-007"
+  }
+]

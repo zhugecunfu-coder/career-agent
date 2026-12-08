@@ -114,7 +114,8 @@ class CareerWorkflow:
             selected_job = self._history.selected_job(profile)
             self._profile = profile
             self._matches = ()
-            self._selected_job = selected_job
+            accepts = getattr(self._matcher, "accepts_restored_job", None)
+            self._selected_job = selected_job if selected_job is None or not callable(accepts) or accepts(selected_job) else None
             self._pending_prompt = None
         return profile
 

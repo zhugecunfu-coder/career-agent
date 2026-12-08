@@ -1,6 +1,6 @@
 """Teammate adapters loaded with `python -m career_agent --integration team_adapters`.
 
-B (job search): not exported yet, so the workflow falls back to the sample matcher.
+B (job search): SingaporeJobMatcher (Careers@Gov / mock).
 C (materials):  EvidenceMaterials from career_agent.materials.
 D (interview):  InterviewEngine over the manually imported question bank.
 """
@@ -24,8 +24,7 @@ def build_interviews(extra_sources=()) -> InterviewEngine:
 
 interviews = build_interviews()
 
-# B: export the real job search here once it is ready, for example
-#     from career_agent.job_search import matcher
+from team_job_search import matcher  # noqa: F401  (exported for the workflow)
 #
 # D: a source whose terms allow automated access can be added to the bank as
 #     PublicApiSource(
