@@ -2,6 +2,8 @@
 
 import re
 
+from .polishing import polish
+
 from .contracts import AdapterError, DraftLine, MaterialDraft, TargetContext
 
 
@@ -77,7 +79,7 @@ class EvidenceMaterials:
             if index == 0:
                 sentence = f"I am applying for the {job.title} role at {job.company}. {sentence}"
             letter.append(DraftLine(sentence, (fact.fact_id,)))
-        return MaterialDraft(job.job_id, resume, tuple(letter), tuple(pending))
+        return polish(MaterialDraft(job.job_id, resume, tuple(letter), tuple(pending)))
 
 
 materials = EvidenceMaterials()
