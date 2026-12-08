@@ -19,15 +19,18 @@ flowchart LR
 | 调用方 | 接口 | 输入 | 输出 | 使用范围与失败处理 |
 | --- | --- | --- | --- | --- |
 | E → A | `confirm_profile` | `ConfirmedProfile` | 已确认档案 | 校验候选人 ID、岗位和地点偏好，以及具有唯一编号和简历原文的事实。相同档案可恢复上次选岗。档案内容或偏好变更后需重新选岗。 |
-| A → B | `JobMatcher.search` | `ConfirmedProfile` | `tuple[JobMatch, ...]` | `Job` 带稳定 ID、公司、职位、地点、完整 JD、原始链接。结果还带匹配理由、缺口与未知字段。空元组表示没有匹配结果。搜索失败时保留上一次有效结果。 |
+| A → B | `JobMatcher.search` | `ConfirmedProfile` | `tuple[JobMatch, ...]` | `Job` 带稳定 ID、公司、职位、地点、完整 JD、原始链接。结果还带匹配理由、缺口与未知字段。空元组表示没有匹配结果。搜索失败时保留上一次有效结果。B 接入前使用内置示例搜索：两条合成岗位，按与档案经历相同的关键词排序，任何档案都能搜索。 |
 | E → A | `select_job`、`selected_job` | 选岗时提供当前搜索结果里的 `job_id` | 当前 `Job` | 选岗写入 SQLite，C 和 D 使用该岗位的 JD。换岗会结束上一岗位的待回答问题，界面可按 `pending_interview_question` 的变化提示。`selected_job` 供界面读取当前岗位，未选时为 `None`。 |
 | A → C | `MaterialsAdapter.generate` | `TargetContext(profile, job)` | `MaterialDraft` | 输出 `job_id`、简历、求职信和待确认事项。每个 `DraftLine` 的 `fact_ids` 引用已确认的事实。问候语、署名等版式由呈现层添加。岗位不一致、内容为空或证据引用无效时提示重试。 |
 | E → A | `saved_material`、`review_material` | `material_id`、审核状态 `ReviewStatus` 和可选的 `note` | 草稿及证据快照、更新后的审核状态 | 界面先展示保存的草稿，再由用户决定 `approved` 或 `changes_requested`。根据当前档案的候选人 ID 查找草稿，支持审核先前岗位的材料。`history` 可查看保存的状态和 `review_note`。 |
 | E → A | `revise_material` | 原稿的 `material_id` 和编辑后的 `MaterialDraft` | `SavedMaterial` | 保存前校验岗位 ID 和证据编号。使用原稿的 JD 快照，已有证据编号对应原稿保存的原文，也可引用当前档案中新增的事实编号。新版设为 `pending_review` 并通过 `revision_of` 关联原稿。 |
 | E → A | `start_interview`、`pending_interview_question` | 可选的 `restart=True` | 当前题或新一轮首题 | 已有待回答的问题时，默认返回该问题。显式重开会在新题通过校验后替换当前题。 |
-| A → D | `InterviewAdapter.question` | `TargetContext` | `InterviewPrompt` | 输出 `job_id`、问题和来源类型。`company_source` 需要原始链接，`general` 的链接为 `null`。岗位或来源字段不符时提示重试。 |
+| A → D | `InterviewAdapter.question` | `TargetContext` | `InterviewPrompt` | 输出 `job_id`、问题和来源类型。`company_source` 需要原始链接，`general` 的链接为 `null`。可选的 `source_label` 写明来源说明（平台、出处），界面据此显示来源；带 `SYNTHETIC` 的题显示为合成示例题。岗位或来源字段不符时提示重试。 |
 | A → D | `InterviewAdapter.assess` | `TargetContext`、当前题、回答 | `InterviewAssessment` | 返回 `feedback`、`reference_answer`、可选的 `follow_up` 和 `report`。界面按此顺序显示。有追问时将其作为下一道通用题，否则结束本轮。结束本轮的那次回答可在 `report` 中返回一个可转为 JSON 的字典，A 将它存入当前工作流的 SQLite；其余回答的 `report` 为 `None`。D 不直接写数据库，所以多个工作流共用同一个面试实例时，报告仍各自归档。保存失败时反馈末尾会注明报告未保存。旧适配器可省略 `reference_answer` 和 `report`。反馈、参考答案或报告无效时，当前题可继续回答。 |
-| E → A | `track_application`、`history` | 投递状态和可选跟进日期 | `ApplicationRecord`、历史记录 | 工作流从当前上下文取候选人和岗位 ID。同一候选人的同一岗位更新同一记录。`history` 返回 `materials`、`applications` 和 `interview_reports`。材料历史保留生成时的 JD 和事实原文。 |
+| E → A | `track_application`、`history` | 投递状态、可选跟进日期和可选 `material_id`（投出去的简历版本） | `ApplicationRecord`、历史记录 | 工作流从当前上下文取候选人和岗位 ID。同一候选人的同一岗位更新同一记录。`material_id` 必须是这个岗位的材料，传 `None` 保留之前记录的版本。`history` 返回 `materials`、`applications` 和 `interview_reports`；每条投递带 `material_id` 和 `events`（每次状态变化的 `status` 与日期 `on`），状态不变时不新增事件。材料历史保留生成时的 JD 和事实原文。 |
+| E → A | `move_application` | `job_id` 和新状态 | `ApplicationRecord` | 修改已追踪岗位的状态，不需要先选中该岗位，保留原跟进日期。没有该岗位的记录时提示先追踪。投递看板使用。 |
+| E → A | `update_follow_up` | `job_id` 和新跟进日期（`None` 取消提醒） | `ApplicationRecord` | 只改跟进日期，状态不变。没有该岗位的记录时提示先追踪。投递卡片使用。 |
+| E → A | `progress` | 无 | `tuple[ProgressStep, ...]` | 按「档案 → 岗位 → 材料 → 面试 → 投递」返回每一步的状态：`done`、`started`（等用户处理，如草稿待审核、题目待回答）、`ready`、`locked`（`detail` 写明缺哪一步）。`agent_can_start` 为真的步骤可由 Agent 自动执行：搜索岗位、起草材料、出第一道题；选岗、审核和投递始终由用户决定。岗位之后的步骤只统计当前岗位，换岗后重新开始。 |
 
 `JobPreferences.minimum_monthly_salary_sgd` 以新币月薪表示，`needs_visa_sponsorship` 表示求职者是否需要签证担保。`null` 表示未提供偏好。职位的未知字段使用 `JobMatch.unknown_fields`，样例中的薪资和担保均为未知。岗位 ID 由 B 保持稳定，事实 ID 在同一档案内唯一。
 

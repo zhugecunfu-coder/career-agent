@@ -2,8 +2,9 @@
 
 import sqlite3
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date
+from enum import StrEnum
 from typing import TypeVar
 
 from .contracts import (
@@ -35,6 +36,26 @@ class WorkflowError(Exception):
 
 
 Result = TypeVar("Result")
+
+
+class StepState(StrEnum):
+    DONE = "done"
+    STARTED = "started"  # begun but waiting for the user, e.g. a draft not yet approved
+    READY = "ready"
+    LOCKED = "locked"
+
+
+@dataclass(frozen=True, slots=True)
+class ProgressStep:
+    key: str  # profile, job, materials, interview, application
+    state: StepState
+    # True when the agent may start this step on its own. Choosing a job, approving a
+    # draft and recording an application stay with the user.
+    agent_can_start: bool
+    detail: str = ""
+
+
+STEP_KEYS = ("profile", "job", "materials", "interview", "application")
 
 
 def _request(action: str, call: Callable[[], Result]) -> Result:
@@ -222,21 +243,96 @@ class CareerWorkflow:
         return InterviewTurn(prompt, answer, assessment)
 
     def track_application(
-        self, status: ApplicationStatus, follow_up_on: date | None = None
+        self, status: ApplicationStatus, follow_up_on: date | None = None, material_id: int | None = None,
     ) -> ApplicationRecord:
+        """Record the selected job's application. material_id names the resume version sent;
+        None keeps the version recorded before."""
         context = self._target()
         if not isinstance(status, ApplicationStatus):
             raise WorkflowError("Choose a supported application status.")
         if follow_up_on is not None and type(follow_up_on) is not date:
             raise WorkflowError("Enter a calendar date for the follow-up.")
+        if material_id is not None:
+            self._validate_material_id(material_id)
+            saved = self._history.material(context.profile.candidate_id, material_id)
+            if saved is None or saved["job"]["job_id"] != context.job.job_id:
+                raise WorkflowError("Choose a resume version made for this job.")
         record = ApplicationRecord(
-            context.profile.candidate_id, context.job.job_id, status, follow_up_on
+            context.profile.candidate_id, context.job.job_id, status, follow_up_on, material_id
+        )
+        self._history.save_application(record)
+        return record
+
+    def move_application(self, job_id: str, status: ApplicationStatus) -> ApplicationRecord:
+        """Change the status of an application already tracked, for any job, keeping its follow-up date."""
+        profile = self._confirmed_profile()
+        if not isinstance(status, ApplicationStatus):
+            raise WorkflowError("Choose a supported application status.")
+        current = next(
+            (a for a in self.history()["applications"] if a["job_id"] == job_id), None
+        )
+        if current is None:
+            raise WorkflowError("Track the application for this job first.")
+        follow_up = date.fromisoformat(current["follow_up_on"]) if current["follow_up_on"] else None
+        record = ApplicationRecord(profile.candidate_id, job_id, status, follow_up)
+        self._history.save_application(record)
+        return record
+
+    def update_follow_up(self, job_id: str, follow_up_on: date | None) -> ApplicationRecord:
+        """Change the follow-up date of an application already tracked, for any job."""
+        profile = self._confirmed_profile()
+        if follow_up_on is not None and type(follow_up_on) is not date:
+            raise WorkflowError("Enter a calendar date for the follow-up.")
+        current = next(
+            (a for a in self.history()["applications"] if a["job_id"] == job_id), None
+        )
+        if current is None:
+            raise WorkflowError("Track the application for this job first.")
+        record = ApplicationRecord(
+            profile.candidate_id, job_id, ApplicationStatus(current["status"]), follow_up_on
         )
         self._history.save_application(record)
         return record
 
     def history(self) -> dict[str, list[dict]]:
         return self._history.history(self._confirmed_profile().candidate_id)
+
+    def progress(self) -> tuple[ProgressStep, ...]:
+        """Where the user is in profile -> job -> materials -> interview -> application.
+
+        Steps after the job are counted for the selected job only, so switching jobs
+        starts those steps again while the earlier job's records stay in history.
+        """
+        if self._profile is None:
+            return (ProgressStep("profile", StepState.READY, False),) + tuple(
+                ProgressStep(key, StepState.LOCKED, False, "profile") for key in STEP_KEYS[1:]
+            )
+        profile = ProgressStep("profile", StepState.DONE, False)
+        job = self._selected_job
+        if job is None:
+            state = StepState.STARTED if self._matches else StepState.READY
+            return (profile, ProgressStep("job", state, not self._matches)) + tuple(
+                ProgressStep(key, StepState.LOCKED, False, "job") for key in STEP_KEYS[2:]
+            )
+        history = self.history()
+        drafts = [m for m in history["materials"] if m["job"]["job_id"] == job.job_id]
+        if any(m["review_status"] == ReviewStatus.APPROVED for m in drafts):
+            materials = ProgressStep("materials", StepState.DONE, False)
+        elif drafts:
+            materials = ProgressStep("materials", StepState.STARTED, False, "review")
+        else:
+            materials = ProgressStep("materials", StepState.READY, True)
+        if any(r["job_id"] == job.job_id for r in history["interview_reports"]):
+            interview = ProgressStep("interview", StepState.DONE, False)
+        elif self._pending_prompt is not None:
+            interview = ProgressStep("interview", StepState.STARTED, False, "answer")
+        else:
+            interview = ProgressStep("interview", StepState.READY, True)
+        applied = any(a["job_id"] == job.job_id for a in history["applications"])
+        application = ProgressStep(
+            "application", StepState.DONE if applied else StepState.READY, False
+        )
+        return (profile, ProgressStep("job", StepState.DONE, False), materials, interview, application)
 
     def _confirmed_profile(self) -> ConfirmedProfile:
         if self._profile is None:
@@ -293,6 +389,8 @@ class CareerWorkflow:
         if not isinstance(prompt, InterviewPrompt) or prompt.job_id != job_id:
             return False
         if not _has_text(prompt.question):
+            return False
+        if prompt.source_label is not None and not _has_text(prompt.source_label):
             return False
         if prompt.source_kind is QuestionSource.COMPANY:
             return _has_text(prompt.source_url)

@@ -39,7 +39,11 @@ uv run --locked --offline --no-cache python -m career_agent
 uv run --locked --offline --no-cache streamlit run career_agent/ui.py
 ```
 
-浏览器会打开 `http://localhost:8501`。左侧边栏按「档案 → 岗位 → 材料 → 面试 → 投递」五步导航，顶部显示当前岗位。界面和交互模式共用仓库根目录的 `.career-agent.sqlite3`。
+浏览器会打开 `http://localhost:8501`。第一次打开先走两页引导：选择岗位方向和城市，再上传 PDF 或 Word 简历（也可以直接粘贴文字）。配置了 OpenAI 时由模型从简历中整理经历，每条都要能在原文中找到；未配置时按行拆分。
+
+之后进入工作台，左侧边栏按四步导航：岗位发现 → 简历润色 → 模拟面试 → 投递追踪，顶部显示当前岗位。侧边栏底部的「重新上传简历」可以更换简历或求职方向。界面和交互模式共用仓库根目录的 `.career-agent.sqlite3`，上传的档案保存在 `.career-agent-profile.json`，两者都不进 Git。
+
+拉取新代码后如果依赖有变化（例如新增的 `pypdf` 和 `python-docx`），先在仓库根目录运行一次 `uv sync --locked`，否则网页可能无法启动。
 
 ## 可选：接入 OpenAI
 

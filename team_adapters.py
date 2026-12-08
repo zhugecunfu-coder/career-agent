@@ -18,7 +18,7 @@ def build_interviews(extra_sources=()) -> InterviewEngine:
     return InterviewEngine(
         QuestionBank([ManualImportSource.from_json(QUESTION_FILE), *extra_sources]),
         question_count=4,
-        max_follow_ups=2,
+        max_follow_ups=1,  # one follow-up per question keeps a round short enough to finish
     )
 
 

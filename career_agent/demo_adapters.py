@@ -78,11 +78,57 @@ DEMO_MATCHES = (
 )
 
 
+_SKILLS = (
+    "sql", "python", "pandas", "dashboard", "excel", "tableau", "power bi", "bi platform",
+    "statistics", "survey", "stakeholder", "presentation", "reporting", "etl",
+)
+_STOP = {
+    "a", "an", "the", "and", "or", "to", "of", "for", "in", "on", "with", "by", "as", "is",
+    "are", "be", "using", "used", "data", "weekly", "university", "project", "projects",
+}
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z][a-z0-9+#]{2,}", text.casefold()) if w not in _STOP}
+
+
+def _skills(text: str) -> set[str]:
+    text = text.casefold()
+    return {skill for skill in _SKILLS if skill in text}
+
+
 class DemoJobMatcher:
+    """Sample job search over the two synthetic jobs, used until B's matcher is exported.
+
+    The synthetic profile gets the fixed results the tests rely on. Any other profile is
+    matched by shared keywords, so a user can run the whole flow with their own CV.
+    """
+
     def search(self, profile: ConfirmedProfile) -> tuple[JobMatch, ...]:
-        if profile != DEMO_PROFILE:
-            raise AdapterError("The demo matcher supports the synthetic profile.")
-        return DEMO_MATCHES
+        if profile == DEMO_PROFILE:
+            return DEMO_MATCHES
+        ranked = [self._match(profile, match.job) for match in DEMO_MATCHES]
+        ranked.sort(key=lambda pair: -pair[0])
+        return tuple(match for _, match in ranked)
+
+    @staticmethod
+    def _match(profile: ConfirmedProfile, job: Job) -> tuple[int, JobMatch]:
+        job_words = _words(job.description + " " + job.title)
+        job_skills = _skills(job.description)
+        reasons, have, score = [], set(), 0
+        for fact in profile.facts:
+            shared = sorted(_words(fact.text + " " + fact.source_excerpt) & job_words)
+            if shared:
+                score += len(shared)
+                reasons.append(f"{', '.join(shared[:3])} ({fact.fact_id})")
+                have |= _skills(fact.text + " " + fact.source_excerpt)
+        if not reasons:
+            reasons.append("No keyword overlap with your confirmed experience. Review the job yourself.")
+        gaps = tuple(
+            f"{skill} experience is unconfirmed." for skill in sorted(job_skills - have)
+        )
+        unknown = ["monthly_salary_sgd", "visa_sponsorship"]
+        return score, JobMatch(job, tuple(reasons), gaps, tuple(unknown))
 
 
 class DemoMaterials:

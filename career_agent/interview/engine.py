@@ -26,12 +26,14 @@ def _is_company_source(record: QuestionRecord, job: Job) -> bool:
     return bool(record.source.url and record.company and normalize(record.company) == normalize(job.company))
 
 
+def _origin(record: QuestionRecord, *, include_url: bool) -> str:
+    if record.source.collection is Collection.GENERATED:
+        return "generated from the job description, not a reported interview question"
+    return record.source.label(include_url=include_url)
+
+
 def _render(record: QuestionRecord, index: int, total: int, job: Job, *, include_url: bool) -> str:
-    source = record.source
-    if source.collection is Collection.GENERATED:
-        origin = "generated from the job description, not a reported interview question"
-    else:
-        origin = source.label(include_url=include_url)
+    origin = _origin(record, include_url=include_url)
     return f"Question {index + 1}/{total} [{record.dimension}] {record.text} (Source: {origin})"
 
 
@@ -75,6 +77,7 @@ class InterviewEngine:
             context.job.job_id, text,
             QuestionSource.COMPANY if company_source else QuestionSource.GENERAL,
             record.source.url if company_source else None,
+            _origin(record, include_url=False),
         )
 
     def assess(self, context: TargetContext, prompt: InterviewPrompt, answer: str) -> InterviewAssessment:

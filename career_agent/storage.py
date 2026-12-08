@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from dataclasses import asdict
+from datetime import date
 from hashlib import sha256
 
 from .contracts import (
@@ -58,6 +59,20 @@ class SQLiteHistory:
                     candidate_id TEXT PRIMARY KEY,
                     profile_key TEXT NOT NULL,
                     job_json TEXT NOT NULL
+                )
+            """)
+            # Databases made before applications recorded the resume version gain the column here.
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(applications)")}
+            if "material_id" not in columns:
+                connection.execute("ALTER TABLE applications ADD COLUMN material_id INTEGER")
+            # One row per status change, so the tracker can show when each step happened.
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS application_events (
+                    event_id INTEGER PRIMARY KEY,
+                    candidate_id TEXT NOT NULL,
+                    job_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    on_date TEXT NOT NULL
                 )
             """)
             connection.execute("""
@@ -171,18 +186,29 @@ class SQLiteHistory:
             "review_note": review_note,
         }
 
-    def save_application(self, record: ApplicationRecord) -> None:
+    def save_application(self, record: ApplicationRecord, on: date | None = None) -> None:
+        """Save the latest state; a change of status is also logged with its date (today by default)."""
         follow_up = record.follow_up_on.isoformat() if record.follow_up_on else None
         with self._connection:
+            previous = self._connection.execute(
+                "SELECT status FROM applications WHERE candidate_id = ? AND job_id = ?",
+                (record.candidate_id, record.job_id),
+            ).fetchone()
             self._connection.execute(
                 """
-                INSERT INTO applications (candidate_id, job_id, status, follow_up_on)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO applications (candidate_id, job_id, status, follow_up_on, material_id)
+                VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT (candidate_id, job_id) DO UPDATE SET
-                    status = excluded.status, follow_up_on = excluded.follow_up_on
+                    status = excluded.status, follow_up_on = excluded.follow_up_on,
+                    material_id = COALESCE(excluded.material_id, applications.material_id)
                 """,
-                (record.candidate_id, record.job_id, record.status, follow_up),
+                (record.candidate_id, record.job_id, record.status, follow_up, record.material_id),
             )
+            if previous is None or previous[0] != record.status:
+                self._connection.execute(
+                    "INSERT INTO application_events (candidate_id, job_id, status, on_date) VALUES (?, ?, ?, ?)",
+                    (record.candidate_id, record.job_id, record.status, (on or date.today()).isoformat()),
+                )
 
     def history(self, candidate_id: str) -> dict[str, list[dict]]:
         materials = self._connection.execute(
@@ -191,11 +217,17 @@ class SQLiteHistory:
         )
         applications = self._connection.execute(
             """
-            SELECT job_id, status, follow_up_on
+            SELECT job_id, status, follow_up_on, material_id
             FROM applications WHERE candidate_id = ? ORDER BY job_id
             """,
             (candidate_id,),
-        )
+        ).fetchall()
+        events: dict[str, list[dict]] = {}
+        for job_id, status, on_date in self._connection.execute(
+            "SELECT job_id, status, on_date FROM application_events WHERE candidate_id = ? ORDER BY event_id",
+            (candidate_id,),
+        ):
+            events.setdefault(job_id, []).append({"status": status, "on": on_date})
         return {
             "materials": [self._material_record(row) for row in materials],
             "applications": [
@@ -204,8 +236,10 @@ class SQLiteHistory:
                     "job_id": job_id,
                     "status": status,
                     "follow_up_on": follow_up,
+                    "material_id": material_id,
+                    "events": events.get(job_id, []),
                 }
-                for job_id, status, follow_up in applications
+                for job_id, status, follow_up, material_id in applications
             ],
             "interview_reports": [
                 {

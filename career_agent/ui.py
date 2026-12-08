@@ -6,7 +6,7 @@ import re
 import sqlite3
 import sys
 from dataclasses import asdict
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 # 确保项目根目录在 Python 搜索路径中，防止直接 streamlit run 时找不到 career_agent
@@ -17,21 +17,20 @@ if str(ROOT_DIR) not in sys.path:
 import streamlit as st
 
 from career_agent.contracts import (
-    ApplicationRecord,
     ApplicationStatus,
     CandidateFact,
     ConfirmedProfile,
     DraftLine,
     JobPreferences,
     MaterialDraft,
-    QuestionSource,
     ReviewStatus,
 )
 from career_agent.demo_adapters import DEMO_PROFILE
 from career_agent.integration import IntegrationError, load_adapters
-from career_agent.llm import llm_status
+from career_agent.llm import get_llm
+from career_agent.profile_intake import ResumeReadError, extract_facts, read_resume
 from career_agent.storage import SQLiteHistory
-from career_agent.workflow import CareerWorkflow, WorkflowError
+from career_agent.workflow import CareerWorkflow, ProgressStep, StepState, WorkflowError
 
 DB_PATH = ".career-agent.sqlite3"
 PROFILE_CACHE_PATH = Path(".career-agent-profile.json")
@@ -46,23 +45,18 @@ DIMENSION_LABELS = {
     "technical": "技术", "behavioral": "行为", "situational": "情景",
     "motivation": "动机", "general": "通用",
 }
-ALL_STATUSES = "__all__"
+
+
+UNKNOWN_FIELD_LABELS = {"monthly_salary_sgd": "月薪", "visa_sponsorship": "签证担保"}
+
+
+def _chip_row(title: str, items, kind: str) -> str:
+    chips = "".join(f'<span class="chip chip-{kind}">{html.escape(str(i))}</span>' for i in items)
+    return f'<div class="chip-row"><span class="chip-title">{title}</span>{chips}</div>'
 
 
 def _label(value: object, labels: dict[str, str]) -> str:
     return labels.get(str(value), str(value))
-
-
-def _application_rows(apps: list[dict]) -> list[dict]:
-    """投递记录的表格行：中文列名和状态，不显示候选人编号。"""
-    return [
-        {
-            "岗位编号": a["job_id"],
-            "状态": _label(a["status"], STATUS_LABELS),
-            "跟进日期": a.get("follow_up_on") or "—",
-        }
-        for a in apps
-    ]
 
 
 def _serialize_profile(profile: ConfirmedProfile) -> dict:
@@ -115,8 +109,12 @@ def _init_workflow(adapter_module: str | None, extra_sources: list | None = None
     """
     # Version counter changes whenever manually imported interview sources change.
     source_version = st.session_state.get("interview_source_version", 0)
-    key = f"workflow::{adapter_module or 'samples'}::srcver={source_version}"
+    # id(CareerWorkflow) changes when Streamlit reloads edited code, so a new workflow is built
+    # instead of mixing old and new classes (which shows as "invalid question" errors).
+    key = f"workflow::{adapter_module or 'samples'}::srcver={source_version}::{id(CareerWorkflow)}"
     if key not in st.session_state:
+        if adapter_module:
+            sys.modules.pop(adapter_module, None)  # re-import it against the current code
         matcher, materials, interviews = load_adapters(adapter_module or None)
         build_interviews = getattr(sys.modules.get(adapter_module or ""), "build_interviews", None)
         if extra_sources and callable(build_interviews):
@@ -124,20 +122,6 @@ def _init_workflow(adapter_module: str | None, extra_sources: list | None = None
         history = SQLiteHistory(_get_connection())
         st.session_state[key] = CareerWorkflow(matcher, materials, interviews, history)
     return st.session_state[key]
-
-
-def _parse_raw_cv_to_facts(raw_text: str) -> str:
-    """将粘贴的纯文本简历行自动拆分为 F01 | 描述 | 原文 格式。"""
-    lines = []
-    for raw_line in raw_text.strip().splitlines():
-        cleaned = re.sub(r"^[\-\*\•\d\.\)\s]+", "", raw_line).strip()
-        if len(cleaned) >= 8:
-            lines.append(cleaned)
-    formatted = []
-    for idx, item in enumerate(lines, start=1):
-        fid = f"F{idx:02d}"
-        formatted.append(f"{fid} | {item} | {item}")
-    return "\n".join(formatted)
 
 
 def _render_full_document_preview(job_dict: dict, draft: dict) -> tuple[str, str]:
@@ -184,8 +168,7 @@ def _generate_followup_email(job_id: str, status: str, follow_up_on: str, materi
         f"Subject: Following up on my application for {role_title} ({job_id})\n\n"
         f"Dear Hiring Team at {company_name},\n\n"
         f"I hope you are having a productive week. I am writing to kindly follow up on my "
-        f"application for the {role_title} position (currently marked as '{status}', scheduled "
-        f"for follow-up on {follow_up_on}).\n\n"
+        f"application for the {role_title} position.\n\n"
         f"I remain very enthusiastic about the opportunity to contribute to {company_name}. "
         f"Please let me know if there is any additional information I can provide to support "
         f"your review process.\n\n"
@@ -194,6 +177,1078 @@ def _generate_followup_email(job_id: str, status: str, follow_up_on: str, materi
         f"[Your Name]"
     )
 
+
+
+# 后端报错是英文（命令行和测试共用），界面显示时换成中文；没收录的保留原文。
+ERROR_TEXT = {
+    "Candidate ID, role preference and location preference are required.": "请填写档案名称、目标岗位和目标城市。",
+    "Choose a job ID from the latest search results.": "请从最新的搜索结果里选择岗位。",
+    "Confirm at least one CV fact with a fact ID and source excerpt.": "请至少确认一条经历，并写上编号和简历原文。",
+    "Confirm the candidate profile first.": "请先确认档案。",
+    "Confirmed fact IDs must be unique within the profile.": "经历编号不能重复，请检查 F01、F02 等编号。",
+    "Draft not found. Use history to see your material IDs.": "找不到这份材料，请从列表里重新选择。",
+    "Each draft line needs confirmed evidence. Check the fact IDs and try again.": "每一行都要引用档案里已有的经历编号，请检查编号后再试。",
+    "Enter an answer to the current question.": "请先输入你的回答。",
+    "Keep at least one line in both the resume and the cover letter.": "简历和求职信都至少要保留一行。",
+    "Minimum monthly salary must be a positive whole amount in SGD.": "最低月薪要填正整数（新币）。",
+    "Select a job before continuing.": "请先在「选择岗位」选定一个岗位。",
+    "Start an interview for the selected job first.": "请先开始这个岗位的模拟面试。",
+    "The revised draft must use the original job ID.": "修改后的材料必须对应原来的岗位。",
+    "Interview returned an invalid question or source. Try again.": "面试模块返回的题目不完整，请重试。如果刚改过代码，请重启网页服务。",
+    "Interview returned invalid feedback. Try your answer again.": "面试模块的反馈不完整，请再提交一次回答。",
+}
+ERROR_ACTIONS = {
+    "Job search": "岗位搜索", "Materials generation": "材料生成",
+    "Interview question": "出题", "Interview feedback": "面试反馈",
+}
+
+
+def _friendly_error(err: Exception) -> str:
+    text = str(err)
+    if text in ERROR_TEXT:
+        return ERROR_TEXT[text]
+    for action, name in ERROR_ACTIONS.items():
+        if text.startswith(action + " timed out"):
+            return f"{name}超时了，请重试。"
+        if text.startswith(action + " returned"):
+            return f"{name}返回的结果不能用，请重试。"
+    return text
+
+
+# 五个步骤与页面的对应关系，状态由 workflow.progress() 计算。
+STEP_PAGES = {
+    "profile": "岗位发现", "job": "岗位发现", "materials": "简历润色",  # 档案在引导里确认，没有单独的页面
+    "interview": "模拟面试", "application": "投递追踪",
+}
+STEP_NAMES = {
+    "profile": "确认档案", "job": "选择岗位", "materials": "润色简历",
+    "interview": "模拟面试", "application": "记录投递",
+}
+STEP_ICONS = {StepState.DONE: "✓", StepState.STARTED: "◐", StepState.READY: "○", StepState.LOCKED: "🔒"}
+LOCK_REASONS = {"profile": "请先确认档案", "job": "请先选定一个岗位"}
+# Agent 可以自己做的事，以及每一步需要用户本人做的决定。
+AGENT_ACTIONS = {"job": "搜索匹配岗位", "materials": "润色你的简历", "interview": "准备第一道面试题"}
+HUMAN_ACTIONS = {
+    "profile": "上传简历，检查经历后确认档案",
+    "job": "从搜索结果中选一个岗位",
+    "materials": "逐条对照润色结果，选好每一条后确认简历",
+    "interview": "点「开始面试」，逐题作答",
+    "application": "投递后记录状态，并设置跟进日期",
+}
+
+
+def _step_help(step: ProgressStep) -> str:
+    if step.state is StepState.LOCKED:
+        return LOCK_REASONS.get(step.detail, "请先完成前面的步骤")
+    if step.state is StepState.DONE:
+        return "已完成，可以回去查看或修改"
+    if step.agent_can_start:
+        return f"可以让 Agent {AGENT_ACTIONS[step.key]}"
+    return HUMAN_ACTIONS[step.key]
+
+
+def _render_stepper(steps: tuple[ProgressStep, ...], page: str) -> None:
+    """顶部步骤条：已完成打勾，没满足前提的步骤锁住并说明原因。"""
+    steps = tuple(s for s in steps if s.key != "profile")  # 档案在引导里已经确认，工作台从选岗位开始
+    cols = st.columns(len(steps))
+    for idx, (col, step) in enumerate(zip(cols, steps), start=1):
+        target = STEP_PAGES[step.key]
+        col.button(
+            f"{STEP_ICONS[step.state]} {idx}. {STEP_NAMES[step.key]}",
+            key=f"stepper_{step.key}",
+            disabled=step.state is StepState.LOCKED,
+            type="primary" if target == page else "secondary",
+            help=_step_help(step),
+            on_click=_go_to_page, args=(target,),
+            use_container_width=True,
+        )
+
+
+def _search_jobs(workflow: CareerWorkflow, profile: ConfirmedProfile) -> None:
+    """按当前档案搜索岗位；上次选过的岗位还在结果里时，自动恢复选择。"""
+    try:
+        matches = workflow.search()
+    except WorkflowError as err:
+        st.error(_friendly_error(err))
+        return
+    st.session_state["last_matches"] = matches
+    st.session_state["matches_profile"] = profile
+    saved_id = st.session_state.get("last_selected_job_id")
+    if saved_id and workflow.selected_job is None and any(m.job.job_id == saved_id for m in matches):
+        try:
+            workflow.select_job(saved_id)
+        except WorkflowError:
+            pass
+
+
+def _agent_plan(steps: tuple[ProgressStep, ...]) -> list[ProgressStep]:
+    return [s for s in steps if s.agent_can_start and s.state is not StepState.LOCKED]
+
+
+def _first_open_step(steps: tuple[ProgressStep, ...]) -> ProgressStep | None:
+    return next((s for s in steps if s.state is not StepState.DONE), None)
+
+
+def _run_agent(workflow: CareerWorkflow, plan: list[ProgressStep]) -> None:
+    """依次执行低风险步骤，实时显示进度；遇到需要用户决定的步骤就停下。"""
+    done: list[str] = []
+    with st.status("Agent 正在执行…", expanded=True) as status:
+        for step in plan:
+            st.write(f"⏳ {AGENT_ACTIONS[step.key]}…")
+            try:
+                if step.key == "job":
+                    matches = workflow.search()
+                    st.session_state["last_matches"] = matches
+                    st.session_state["matches_profile"] = st.session_state.get("active_profile")
+                    done.append(f"找到 {len(matches)} 个匹配岗位")
+                elif step.key == "materials":
+                    saved = workflow.generate_materials()
+                    st.session_state["current_material_id"] = saved.material_id
+                    done.append(
+                        f"润色了 {len(saved.draft.resume)} 条简历要点，每条都标了经历依据"
+                    )
+                elif step.key == "interview":
+                    workflow.start_interview()
+                    done.append("准备好了第一道面试题")
+            except WorkflowError as err:
+                status.update(label=f"「{AGENT_ACTIONS[step.key]}」没有完成", state="error")
+                st.error(_friendly_error(err))
+                return
+            st.write(f"✅ {done[-1]}")
+        status.update(label="Agent 已完成，等你决定下一步", state="complete")
+    after = _first_open_step(workflow.progress())
+    waiting = f"现在需要你：{HUMAN_ACTIONS[after.key]}。" if after else ""
+    _flash("Agent 已完成：" + "；".join(done) + "。" + waiting)
+    if after is not None:
+        st.session_state["_goto_page"] = STEP_PAGES[after.key]  # applied before the nav is drawn
+    st.rerun()
+
+
+def _render_agent_card(
+    workflow: CareerWorkflow, steps: tuple[ProgressStep, ...], page: str, *, searched: bool = False,
+) -> None:
+    """Agent 卡片：先说明要做什么、做完停在哪里，再由用户点击执行。
+
+    Agent 只做当前页面这一步，做完停下来等用户审核，不会顺手跳到后面的步骤。
+    searched：岗位已经搜索过并列在页面上，就不再提议搜索，直接请用户选岗位。
+    """
+    plan = [
+        s for s in _agent_plan(steps)
+        if STEP_PAGES[s.key] == page and not (searched and s.key == "job")
+        and s.key != "interview"  # 面试页自己有「开始面试」按钮
+    ]
+    open_step = _first_open_step(steps)
+    with st.container(border=True):
+        left, right = st.columns([3.2, 1.3], vertical_alignment="center")
+        if plan:
+            todo = "、".join(AGENT_ACTIONS[s.key] for s in plan)
+            keys = [s.key for s in plan]
+            stop = "选岗位" if "job" in keys else "审核材料" if "materials" in keys else "回答面试题"
+            left.markdown(f"**🤖 Agent 下一步：{todo}**")
+            left.caption(f"这些步骤可以自动完成；做完后会停下来，由你{stop}。")
+            waiting = [s for s in steps if s.state is StepState.STARTED and s.key not in keys]
+            if waiting:
+                left.caption("另外还在等你：" + "；".join(HUMAN_ACTIONS[s.key] for s in waiting))
+            label = "✨ 润色我的简历" if keys == ["materials"] else "▶ 让 Agent 执行"
+            if right.button(label, type="primary", use_container_width=True, key="agent_run"):
+                _run_agent(workflow, plan)
+        elif open_step is not None:
+            left.markdown(f"**🙋 轮到你：{HUMAN_ACTIONS[open_step.key]}**")
+            if STEP_PAGES[open_step.key] == page:
+                left.caption("这一步需要你本人确认，Agent 不会替你做决定。请在下方操作。")
+                return
+            left.caption("这一步需要你本人确认，Agent 不会替你做决定。")
+            right.button(
+                f"去「{STEP_NAMES[open_step.key]}」", type="primary", use_container_width=True,
+                key="agent_goto", on_click=_go_to_page, args=(STEP_PAGES[open_step.key],),
+            )
+        else:
+            left.markdown("**🎉 这个岗位的每一步都完成了**")
+            left.caption("可以到「选择岗位」换一个岗位，Agent 会从材料开始重新准备。")
+            right.button(
+                "换一个岗位", use_container_width=True, key="agent_next_job",
+                on_click=_go_to_page, args=("岗位发现",),
+            )
+
+
+RESUME_CHOICES = ("用润色版", "保留原文", "自己改")
+
+
+def _render_resume_review(workflow: CareerWorkflow, profile: ConfirmedProfile, job) -> None:
+    """简历润色：逐条对照原文和润色后的写法，每条由用户决定用哪个，确认后进入模拟面试。"""
+    history_data = workflow.history()
+    versions = [m for m in history_data["materials"] if m["job"]["job_id"] == job.job_id]
+    if not versions:
+        st.markdown(
+            '<div class="soft-note">点上方「✨ 润色我的简历」：Agent 会从你的经历里挑出和这个岗位最相关的几条，'
+            "按岗位要求改写，然后逐条给你对照。</div>",
+            unsafe_allow_html=True,
+        )
+        return
+    ids = [m["material_id"] for m in versions]
+    mat_id = st.session_state.get("current_material_id")
+    if mat_id not in ids:
+        mat_id = ids[-1]
+    record = workflow.saved_material(mat_id)
+    draft = record["draft"]
+    evidence = {e["fact_id"]: e for e in record["evidence"]}
+    lines = draft["resume"]
+
+    def _original(line: dict) -> str:
+        return " ".join(evidence[f]["source_excerpt"] for f in line["fact_ids"] if f in evidence)
+
+    approved = record["review_status"] == ReviewStatus.APPROVED.value
+    if approved:
+        st.success("这一版简历已经确认。可以直接进入模拟面试，也可以继续修改后重新确认。")
+    st.caption(
+        f"Agent 从你的 {len(profile.facts)} 条经历里，挑出了和「{job.title}」最相关的 {len(lines)} 条。"
+        "每一条都可以选择用润色版、保留原文，或者自己改。"
+    )
+    if lines and all(line["text"].strip() == _original(line).strip() for line in lines):
+        st.caption("ℹ️ 改写功能正在接入，目前润色版与原文相同。")
+
+    head_l, head_r = st.columns(2)
+    head_l.markdown("**📄 你的简历原文**")
+    head_r.markdown("**✨ 润色后**")
+    final_lines: list[DraftLine] = []
+    for idx, line in enumerate(lines, 1):
+        original = _original(line)
+        with st.container(border=True):
+            left, right = st.columns(2)
+            left.markdown(f"**{idx}.** {html.escape(original)}")
+            left.caption("依据 " + "、".join(line["fact_ids"]))
+            right.markdown(html.escape(line["text"]))
+            choice = st.radio(
+                f"第 {idx} 条用哪个", RESUME_CHOICES, horizontal=True,
+                key=f"resume_choice_{mat_id}_{idx}", label_visibility="collapsed",
+            )
+            if choice == "自己改":
+                text = st.text_area(
+                    f"修改第 {idx} 条", value=line["text"], key=f"resume_edit_{mat_id}_{idx}",
+                    height=80, label_visibility="collapsed",
+                ).strip()
+            elif choice == "保留原文":
+                text = original
+            else:
+                text = line["text"]
+            final_lines.append(DraftLine(text or line["text"], tuple(line["fact_ids"])))
+
+    if draft["pending_items"]:
+        with st.container(border=True):
+            st.markdown("**❓ 岗位要求了、但你的经历里还没写到的**")
+            st.caption("Agent 不会替你编这些内容。如果你确实有相关经历，把它写进简历后点左侧「↻ 重新上传简历」，再重新润色。")
+            for item in draft["pending_items"]:
+                st.markdown(f"- {html.escape(item)}")
+
+    st.write("")
+    redo_col, _, go_col = st.columns([1.2, 0.6, 2])
+    if redo_col.button("↻ 重新润色", use_container_width=True):
+        try:
+            saved = workflow.generate_materials()
+            st.session_state["current_material_id"] = saved.material_id
+            _flash(f"已重新润色，生成了第 {len(ids) + 1} 版。")
+            st.rerun()
+        except WorkflowError as err:
+            st.error(_friendly_error(err))
+    if go_col.button("确认简历，进入模拟面试 →", type="primary", use_container_width=True):
+        try:
+            current = tuple(DraftLine(l["text"], tuple(l["fact_ids"])) for l in lines)
+            confirm_id = mat_id
+            if tuple(final_lines) != current:
+                revised = MaterialDraft(
+                    job_id=draft["job_id"],
+                    resume=tuple(final_lines),
+                    cover_letter=tuple(DraftLine(l["text"], tuple(l["fact_ids"])) for l in draft["cover_letter"]),
+                    pending_items=tuple(draft["pending_items"]),
+                )
+                confirm_id = workflow.revise_material(mat_id, revised).material_id
+            workflow.review_material(confirm_id, ReviewStatus.APPROVED)
+            st.session_state["current_material_id"] = confirm_id
+            st.session_state["_goto_page"] = "模拟面试"
+            _flash("简历已确认。下一步：模拟面试。")
+            st.rerun()
+        except WorkflowError as err:
+            st.error(_friendly_error(err))
+
+    with st.expander("✉️ 求职信（可选）"):
+        for idx, line in enumerate(draft["cover_letter"], 1):
+            _evidence_line(idx, line, evidence)
+    with st.expander("📑 完整预览与下载"):
+        full_md, full_txt = _render_full_document_preview(record["job"], draft)
+        st.markdown(full_md)
+        dl1, dl2 = st.columns(2)
+        dl1.download_button(
+            "⬇️ 下载 Markdown (.md)", data=full_md, use_container_width=True,
+            file_name=f"application_{record['job']['job_id']}_v{mat_id}.md", mime="text/markdown",
+        )
+        dl2.download_button(
+            "⬇️ 下载纯文本 (.txt)", data=full_txt, use_container_width=True,
+            file_name=f"application_{record['job']['job_id']}_v{mat_id}.txt", mime="text/plain",
+        )
+    if len(versions) > 1:
+        with st.expander(f"🕘 历史版本（共 {len(versions)} 版）"):
+            labels = {
+                f"第 {n} 版 · {_label(m['review_status'], REVIEW_LABELS)}": m["material_id"]
+                for n, m in enumerate(versions, 1)
+            }
+            picked = st.radio("选择版本", list(labels), index=ids.index(mat_id), label_visibility="collapsed")
+            if labels[picked] != mat_id:
+                st.session_state["current_material_id"] = labels[picked]
+                st.rerun()
+
+
+# 面试模块的反馈是固定的英文句子，这里翻成中文显示；题目本身保持英文，因为面试用英文。
+FEEDBACK_ZH = {
+    "Sets the scene.": "交代了背景。",
+    "The situation or context is unclear.": "没有讲清楚当时的情境或背景。",
+    "Open with one sentence on the project, course or team.": "开头用一句话交代项目、课程或团队。",
+    "States your responsibility.": "说明了你负责的部分。",
+    "Your own responsibility or goal is unclear.": "没说清你自己负责什么、目标是什么。",
+    "Say what you were asked or decided to achieve.": "说明你被要求或决定要达成什么。",
+    "Describes concrete actions.": "讲了具体做法。",
+    "The steps you personally took are missing.": "缺少你本人具体做了哪些步骤。",
+    "Walk through your steps in order, using 'I'.": "用「我……」按顺序讲你的步骤。",
+    "Gives an outcome.": "给出了结果。",
+    "There is no outcome or lesson.": "没有讲结果或收获。",
+    "End with the result, ideally with a number, and what you learned.": "最后讲结果，最好有数字，再说你学到了什么。",
+    "Lays out an approach.": "说明了解决思路。",
+    "No clear approach is described.": "没有清楚的解决思路。",
+    "Say what you would do first, then next.": "先说第一步做什么，再说下一步。",
+    "Includes a way to verify.": "讲了如何验证结果。",
+    "No concrete check is described.": "没有讲怎么检查结果是否正确。",
+    "Name one check, such as comparing totals with the source.": "举一个具体的检查方法，比如和源数据核对总数。",
+    "Names concrete tools or techniques.": "提到了具体的工具或方法。",
+    "The answer stays generic.": "回答比较笼统。",
+    "Name the exact tool, function or query you would use.": "说出你会用的具体工具、函数或查询。",
+    "Gives enough detail.": "细节充分。",
+    "The answer is very short.": "回答太短。",
+    "Aim for a few sentences with one concrete example.": "多写几句，并举一个具体例子。",
+    "No answer content yet.": "还没有有效的回答内容。",
+    "Read the reference answer, then try again in your own words.": "先看参考答案，再用自己的话试一次。",
+}
+_FEEDBACK_PATTERNS = (
+    (r"^Connects to your confirmed experience \((\S+)\)\.$", r"结合了你确认过的经历（\1）。"),
+    (r"^Anchor the story in a confirmed experience such as (\S+)\.$", r"可以用你确认过的经历来讲，比如 \1。"),
+    (r"^A strong answer would cover: (.*)\.$", r"好的回答应该包含：\1。"),
+    (r"^Describe your approach step by step, name the exact tool or query, and state one check that would "
+     r"prove the result is right\. You could draw on (\S+): (.*)$",
+     r"按步骤讲你的思路，说出具体用的工具或查询，再举一个能证明结果正确的检查方法。可以结合你的经历 \1：\2"),
+    (r"^Pick a confirmed experience, for example (\S+): (.*?) Then cover Situation, Task, Action and Result "
+     r"in that order\. Only include details that are true for you\.$",
+     r"选一段你确认过的经历，比如 \1：\2 然后按情境、任务、行动、结果的顺序讲。只讲你真实做过的事。"),
+)
+_QUESTION_RE = re.compile(r"^Question (\d+)/(\d+) \[(\w+)\] (.*?)(?: \(Source: (.*)\))?$", re.S)
+SKIP_ANSWER = "不知道"  # 面试模块把它当作放弃作答：不再追问，按之前的回答评分
+
+
+def _zh(text: str) -> str:
+    text = text.strip()
+    if text in FEEDBACK_ZH:
+        return FEEDBACK_ZH[text]
+    for pattern, repl in _FEEDBACK_PATTERNS:
+        if re.match(pattern, text, re.S):
+            return re.sub(pattern, repl, text, flags=re.S)
+    return text
+
+
+def _parse_question(text: str) -> dict:
+    """「Question 2/4 [technical] ... (Source: ...)」拆成题号、题型、题目和出处；追问没有这些。"""
+    m = _QUESTION_RE.match(text.strip())
+    if not m:
+        return {"follow_up": True, "text": text.strip()}
+    return {
+        "follow_up": False, "index": int(m[1]), "total": int(m[2]), "dimension": m[3],
+        "text": m[4].strip(), "source": (m[5] or "").strip(),
+    }
+
+
+def _question_badge(source: str) -> str:
+    if "SYNTHETIC" in source.upper():
+        return "🧪 测试题（合成数据）"
+    if "generated from the job description" in source:
+        return "📝 根据岗位描述生成"
+    return f"🏢 真实面经 · {source}" if source else "💡 通用题"
+
+
+def _parse_feedback(feedback: str) -> dict:
+    """面试模块的反馈文本拆成分数和三类条目。"""
+    out = {"score": None, "Strengths": [], "To improve": [], "Try this": []}
+    section = None
+    for raw in feedback.splitlines():
+        line = raw.strip()
+        if not line:
+            break  # 空行之后是整轮报告的文字，报告另外显示
+        m = re.match(r"Score so far: (\d)/4", line)
+        if m:
+            out["score"] = int(m[1])
+        elif line.rstrip(":") in ("Strengths", "To improve", "Try this"):
+            section = line.rstrip(":")
+        elif line.startswith("- ") and section:
+            out[section].append(_zh(line[2:]))
+    return out
+
+
+def _render_turn(turn, number: int) -> None:
+    """一次作答：题目、你的回答、批改结果和参考答案。"""
+    q = _parse_question(turn.prompt.question)
+    fb = _parse_feedback(turn.assessment.feedback)
+    with st.container(border=True):
+        title = "追问" if q["follow_up"] else f"第 {q['index']} 题"
+        st.markdown(f"**{title}**　{html.escape(q['text'])}")
+        answer = "（跳过了这次追问）" if turn.answer.strip() == SKIP_ANSWER else turn.answer
+        st.markdown(f"🗣️ **你的回答：** {html.escape(answer)}")
+        if fb["score"] is not None:
+            st.markdown(f"**批改：{fb['score']} / 4 分**")
+        cols = st.columns(2)
+        if fb["Strengths"]:
+            cols[0].markdown("✅ **做得好**\n" + "\n".join(f"- {html.escape(x)}" for x in fb["Strengths"]))
+        tips = fb["To improve"] + fb["Try this"]
+        if tips:
+            cols[1].markdown("⚠️ **可以改进**\n" + "\n".join(f"- {html.escape(x)}" for x in tips))
+        if turn.assessment.reference_answer:
+            with st.expander("📖 参考答案（要点）"):
+                st.write(_zh(turn.assessment.reference_answer))
+
+
+def _render_interview_report(rep: dict) -> None:
+    """一轮面试结束后的报告：总分、各类题得分、薄弱环节和逐题回顾。"""
+    questions = rep.get("questions", []) or []
+    left, right = st.columns([1, 2.2], gap="large")
+    with left:
+        st.markdown(
+            f'<div class="report-score"><div class="number">{int(rep.get("overall_score", 0) or 0)}/100</div>'
+            '<div class="label">本轮总分</div></div>',
+            unsafe_allow_html=True,
+        )
+        for dim, score in (rep.get("by_dimension") or {}).items():
+            st.progress(max(0.0, min(1.0, float(score) / 100)), text=f"{_label(dim, DIMENSION_LABELS)}题　{score}/100")
+    with right:
+        weak = []
+        for gap in rep.get("priorities", []) or []:
+            where = [str(i) for i, q in enumerate(questions, 1) if q.get("top_gap") == gap]
+            weak.append(_zh(gap) + (f"（第 {'、'.join(where)} 题）" if where else ""))
+        sections = [
+            ("🔻 薄弱环节", weak),
+            ("💡 怎么改进", [_zh(x) for x in rep.get("next_steps", []) or []]),
+            ("✅ 做得好", [_zh(x) for x in rep.get("strengths", []) or []]),
+        ]
+        for col, (heading, items) in zip(st.columns(3), sections):
+            item_html = "".join(f"<li>{html.escape(x)}</li>" for x in (items or ["暂无"]))
+            col.markdown(f'<div class="report-list"><b>{heading}</b><ul>{item_html}</ul></div>', unsafe_allow_html=True)
+    if questions:
+        with st.expander(f"逐题回顾（共 {len(questions)} 题）"):
+            for idx, q in enumerate(questions, 1):
+                st.markdown(
+                    f"**{idx}. {html.escape(q.get('question', ''))}**　`{q.get('score', 0)}/4` · "
+                    f"{_label(q.get('dimension', 'general'), DIMENSION_LABELS)}题 · {_question_badge(q.get('source', ''))}"
+                )
+                if q.get("top_gap"):
+                    st.caption("主要问题：" + _zh(q["top_gap"]))
+
+
+def _render_interview(workflow: CareerWorkflow, job, extra_sources: list) -> None:
+    """模拟面试：开始 → 逐题作答并批改 → 整轮报告。"""
+    log: list = st.session_state.setdefault("interview_chat_log", {}).setdefault(job.job_id, [])
+    prompt = workflow.pending_interview_question
+    finished = bool(log) and log[-1].assessment.report is not None and prompt is None
+
+    if prompt is None and not log:
+        with st.container(border=True):
+            st.markdown("#### 🎤 准备好了就开始")
+            st.markdown(
+                f"共 **4 道题**，根据「{html.escape(job.title)}」这个岗位和你的经历出题。"
+                "每答完一题马上批改并给出参考答案；答得不完整时会追问一次，也可以跳过追问。"
+            )
+            st.caption("题目用英文作答更接近真实面试，中文也可以。每道题都会标明出处。")
+            if st.button("🎤 开始面试", type="primary"):
+                try:
+                    workflow.start_interview(restart=True)
+                    st.rerun()
+                except WorkflowError as err:
+                    st.error(_friendly_error(err))
+
+    for number, turn in enumerate(log, 1):
+        _render_turn(turn, number)
+
+    if prompt is not None:
+        q = _parse_question(prompt.question)
+        if not q["follow_up"]:
+            st.session_state["interview_position"] = (q["index"], q["total"])
+        index, total = st.session_state.get("interview_position", (1, 4))
+        st.progress(min(1.0, (index - 1) / max(total, 1)), text=f"第 {index} / {total} 题")
+        with st.container(border=True):
+            if q["follow_up"]:
+                st.markdown("**🔁 追问**")
+            else:
+                st.markdown(
+                    f"**第 {index} 题**　{_label(q['dimension'], DIMENSION_LABELS)}题 · "
+                    f"{_question_badge(q['source'] or (prompt.source_label or ''))}"
+                )
+            st.markdown(f"### {html.escape(q['text'])}")
+            with st.form(f"interview_answer_{len(log)}"):
+                ans = st.text_area(
+                    "你的回答", height=140, label_visibility="collapsed",
+                    placeholder="行为题建议按「情境 → 任务 → 行动 → 结果」讲；技术题讲清步骤、工具和怎么验证。",
+                )
+                send_col, skip_col = st.columns([1.4, 1])
+                sent = send_col.form_submit_button("提交回答", type="primary", use_container_width=True)
+                skipped = q["follow_up"] and skip_col.form_submit_button("跳过追问，下一题", use_container_width=True)
+            if sent or skipped:
+                try:
+                    with st.spinner("正在批改…"):
+                        log.append(workflow.answer_interview(SKIP_ANSWER if skipped else ans))
+                    st.rerun()
+                except WorkflowError as err:
+                    st.error(_friendly_error(err))
+
+    if finished:
+        st.markdown('<div class="section-label">REPORT / 本轮面试报告</div>', unsafe_allow_html=True)
+        _render_interview_report(log[-1].assessment.report)
+        again, _, nxt = st.columns([1.2, 0.6, 2])
+        if again.button("↻ 再练一轮", use_container_width=True):
+            st.session_state["interview_chat_log"][job.job_id] = []
+            try:
+                workflow.start_interview(restart=True)
+            except WorkflowError as err:
+                st.error(_friendly_error(err))
+            st.rerun()
+        with nxt:
+            st.caption("投出去了吗？登记后会自动关联你确认的简历版本。")
+            y1, y2 = st.columns(2)
+            if y1.button("✅ 我已投递", type="primary", use_container_width=True, key="iv_applied"):
+                _record_application(workflow, ApplicationStatus.APPLIED)
+            if y2.button("📌 加入计划投递", use_container_width=True, key="iv_planned"):
+                _record_application(workflow, ApplicationStatus.PLANNED)
+    elif prompt is None and log:
+        # 上一轮没答完就离开了（例如切换过岗位），可以重新开始。
+        if st.button("↻ 重新开始面试", type="primary"):
+            st.session_state["interview_chat_log"][job.job_id] = []
+            try:
+                workflow.start_interview(restart=True)
+            except WorkflowError as err:
+                st.error(_friendly_error(err))
+            st.rerun()
+
+    reports = [r for r in workflow.history().get("interview_reports", []) if r.get("job_id") == job.job_id]
+    if len(reports) > (1 if finished else 0):
+        with st.expander(f"🕘 这个岗位的历史面试报告（共 {len(reports)} 次）"):
+            labels = {f"第 {n} 次 · {r.get('overall_score', 0)}/100": r for n, r in enumerate(reports, 1)}
+            picked = st.radio("选择报告", list(reversed(labels)), label_visibility="collapsed",
+                              key="interview_report_pick")
+            _render_interview_report(labels[picked])
+
+    with st.expander("开发测试：手工导入面经题目", expanded=False):
+        st.caption(
+            "每行一个字段：`Q`（题目）、`Type`（类型）、`Company`（公司）、`Source`（来源）、"
+            "`Citation`（出处说明）或 `URL`（链接）。必须写明来源，以及链接或出处说明之一。"
+        )
+        manual_raw = st.text_area(
+            "面经录入块", height=130,
+            value="Q: How do you validate a weekly SQL dashboard?\nType: technical\n"
+                  "Company: Example Retail Analytics\nSource: Candidate report\nCitation: Interview notes, 2026-11",
+        )
+        if st.button("导入这组面经到题库"):
+            try:
+                from career_agent.interview import ManualImportSource
+
+                extra_sources.append(ManualImportSource.from_text(manual_raw))
+                st.session_state["interview_source_version"] = st.session_state.get("interview_source_version", 0) + 1
+                for k in [k for k in st.session_state if k.startswith("workflow::")]:
+                    del st.session_state[k]
+                _flash("已导入到题库。点「↻ 重新开始面试」或「再练一轮」即可抽到。")
+                st.rerun()
+            except Exception as err:
+                st.error(f"导入失败：{err}")
+
+
+def _evidence_line(idx: int, line: dict, evidence: dict[str, dict]) -> None:
+    """一行材料：左边是生成的句子，右边是依据标签，点开可以看到简历原文。"""
+    with st.container(border=True):
+        text_col, chip_col = st.columns([4, 1.7], vertical_alignment="center")
+        text_col.markdown(f"**{idx}.** {line['text']}")
+        for fid in line["fact_ids"]:
+            fact = evidence.get(fid)
+            with chip_col.popover(f"📎 依据 {fid}", use_container_width=True):
+                if fact is None:
+                    st.warning("档案里找不到这条经历，请检查编号。")
+                else:
+                    st.markdown(f"**{fid}：{fact['text']}**")
+                    st.caption("你的简历原文：")
+                    st.markdown(f"> {fact['source_excerpt']}")
+
+
+KANBAN_COLUMNS = (
+    ("计划投递", ("planned",)),
+    ("已投递", ("applied",)),
+    ("面试中", ("interviewing",)),
+    ("有结果", ("offer", "rejected", "withdrawn")),
+)
+# 每个状态最常见的下一步，放在卡片上当主按钮。
+NEXT_STATUS = {"planned": "applied", "applied": "interviewing", "interviewing": "offer"}
+NEXT_LABELS = {"applied": "标记已投递", "interviewing": "进入面试", "offer": "拿到录用"}
+FOLLOW_UP_DAYS = 7  # 投递后默认一周后跟进
+# 卡片排序：最需要处理的在前。
+STATUS_ORDER = {"interviewing": 0, "applied": 1, "planned": 2, "offer": 3, "rejected": 4, "withdrawn": 5}
+
+
+def _job_titles(history: dict, matches) -> dict[str, str]:
+    titles = {m["job"]["job_id"]: f"{m['job']['title']} · {m['job']['company']}" for m in history["materials"]}
+    titles.update((m.job.job_id, f"{m.job.title} · {m.job.company}") for m in matches)
+    return titles
+
+
+def _move_card(workflow: CareerWorkflow, job_id: str, status: str, follow_up: str | None = None) -> None:
+    try:
+        workflow.move_application(job_id, ApplicationStatus(status))
+        message = f"已更新为「{_label(status, STATUS_LABELS)}」。"
+        if status == "applied" and not follow_up:
+            due = date.today() + timedelta(days=FOLLOW_UP_DAYS)
+            workflow.update_follow_up(job_id, due)
+            message += f"已设好 {due.isoformat()} 跟进提醒，可以在卡片上修改。"
+        _flash(message)
+    except WorkflowError as err:
+        _flash(_friendly_error(err), "warning")
+
+
+def _record_application(workflow: CareerWorkflow, status: ApplicationStatus) -> None:
+    """登记当前岗位的投递，自动关联这个岗位最近确认的简历版本。"""
+    job = workflow.selected_job
+    materials = [m for m in workflow.history()["materials"] if m["job"]["job_id"] == job.job_id]
+    approved = [m for m in materials if m["review_status"] == ReviewStatus.APPROVED.value]
+    chosen = (approved or materials or [None])[-1]
+    due = date.today() + timedelta(days=FOLLOW_UP_DAYS) if status is ApplicationStatus.APPLIED else None
+    try:
+        workflow.track_application(status, due, chosen["material_id"] if chosen else None)
+    except WorkflowError as err:
+        st.error(_friendly_error(err))
+        return
+    message = f"已登记「{job.title}」：{_label(status.value, STATUS_LABELS)}。"
+    if due:
+        message += f"{due.isoformat()} 会提醒你跟进。"
+    _flash(message)
+    st.session_state["_goto_page"] = "投递追踪"
+    st.rerun()
+
+
+def _timeline_html(app: dict) -> str:
+    """计划投递 → 已投递 → 面试中 → 结果，每一步写上日期，没到的步骤是灰的。"""
+    dates = {}
+    for event in app.get("events", []):
+        dates[event["status"]] = event["on"]  # 同一状态多次时取最近一次
+    status = str(app["status"])
+    final = status if status in ("offer", "rejected", "withdrawn") else None
+    steps = [("planned", "计划投递"), ("applied", "已投递"), ("interviewing", "面试中"),
+             (final or "result", _label(final, STATUS_LABELS) if final else "结果")]
+    reached = 3 if final else {"planned": 0, "applied": 1, "interviewing": 2}.get(status, 0)
+    parts = []
+    for i, (key, label) in enumerate(steps):
+        on = dates.get(key)
+        done = i <= reached
+        day = on[5:].replace("-", "/") if on else ("—" if not done else "")
+        cls = "tl-step done" if done else "tl-step"
+        parts.append(f'<span class="{cls}"><b>{html.escape(label)}</b><i>{day}</i></span>')
+    return '<div class="timeline">' + '<span class="tl-arrow">→</span>'.join(parts) + "</div>"
+
+
+
+def _render_application_card(
+    workflow: CareerWorkflow, app: dict, title: str, materials: list[dict], reports: list[dict], today: date,
+) -> None:
+    job_id, status = app["job_id"], str(app["status"])
+    due = app.get("follow_up_on")
+    with st.container(border=True):
+        head, badge = st.columns([4, 1.2], vertical_alignment="center")
+        head.markdown(f"#### {html.escape(title)}")
+        badge.markdown(f'<span class="status-pill s-{status}">{_label(status, STATUS_LABELS)}</span>',
+                       unsafe_allow_html=True)
+        st.markdown(_timeline_html(app), unsafe_allow_html=True)
+
+        c1, c2, c3 = st.columns(3)
+        versions = [m for m in materials if m["job"]["job_id"] == job_id]
+        sent = next((m for m in versions if m["material_id"] == app.get("material_id")), None)
+        with c1:
+            st.caption("📄 投递的简历")
+            if sent is None:
+                st.markdown("未关联" if not versions else f"未关联（这个岗位有 {len(versions)} 版）")
+            else:
+                n = versions.index(sent) + 1
+                with st.popover(f"第 {n} 版 · {_label(sent['review_status'], REVIEW_LABELS)}", use_container_width=True):
+                    for line in sent["draft"]["resume"]:
+                        st.markdown(f"- {html.escape(line['text'])}")
+        with c2:
+            st.caption("🎤 面试练习")
+            job_reports = [r for r in reports if r.get("job_id") == job_id]
+            if job_reports:
+                last = job_reports[-1]
+                st.markdown(f"最近一次 **{last.get('overall_score', 0)}/100**（共 {len(job_reports)} 次）")
+                if last.get("priorities"):
+                    st.caption("薄弱：" + _zh(last["priorities"][0]))
+            else:
+                st.markdown("还没练习")
+        with c3:
+            st.caption("⏰ 下次跟进")
+            if due:
+                days = (date.fromisoformat(due) - today).days
+                waiting = status in ("planned", "applied")
+                if waiting and days < 0:
+                    st.markdown(f":red[**{due}（已过 {-days} 天）**]")
+                elif waiting and days == 0:
+                    st.markdown(f":red[**今天（{due}）**]")
+                else:
+                    st.markdown(f"{due}" + (f"（还有 {days} 天）" if days > 0 else ""))
+            else:
+                st.markdown("未设置")
+
+        b1, b2, b3, b4 = st.columns(4)
+        nxt = NEXT_STATUS.get(status)
+        if nxt:
+            b1.button(NEXT_LABELS[nxt], key=f"kb_next_{job_id}", type="primary", use_container_width=True,
+                      on_click=_move_card, args=(workflow, job_id, nxt, due))
+        with b2.popover("改成其他状态", use_container_width=True):
+            for other in STATUS_LABELS:
+                if other != status:
+                    st.button(STATUS_LABELS[other], key=f"kb_{job_id}_{other}", use_container_width=True,
+                              on_click=_move_card, args=(workflow, job_id, other, due))
+        with b3.popover("改跟进日期", use_container_width=True):
+            picked = st.date_input("跟进日期", value=date.fromisoformat(due) if due else today,
+                                   key=f"due_{job_id}")
+            x, y = st.columns(2)
+            if x.button("保存", key=f"due_save_{job_id}", type="primary", use_container_width=True):
+                workflow.update_follow_up(job_id, picked)
+                _flash(f"跟进日期改为 {picked.isoformat()}。")
+                st.rerun()
+            if due and y.button("取消提醒", key=f"due_clear_{job_id}", use_container_width=True):
+                workflow.update_follow_up(job_id, None)
+                _flash("已取消跟进提醒。")
+                st.rerun()
+        if status in ("applied", "interviewing"):
+            with b4.popover("✉️ 跟进邮件", use_container_width=True):
+                st.text_area("邮件草稿", value=_generate_followup_email(job_id, status, due or "", materials),
+                             height=230, key=f"email_{job_id}")
+
+
+# 新手引导第 1 页的岗位方向。大类用中文，具体岗位用英文，因为岗位描述和搜索都是英文。
+ROLE_GROUPS = {
+    "数据分析与数据科学": ("Data Analyst", "Junior Data Analyst", "Business Intelligence Analyst",
+                    "Data Scientist", "Data Engineer"),
+    "软件开发": ("Software Engineer", "Backend Engineer", "Frontend Engineer", "Machine Learning Engineer"),
+    "产品": ("Product Manager", "Product Analyst"),
+    "商业分析与咨询": ("Business Analyst", "Operations Analyst", "Consultant"),
+    "市场": ("Marketing Analyst", "Digital Marketing Executive"),
+    "金融": ("Financial Analyst", "Risk Analyst", "Quantitative Analyst"),
+}
+CITY_OPTIONS = ("Singapore", "Kuala Lumpur", "Hong Kong", "Shanghai", "Remote")
+VISA_CHOICES = {"暂不确定": None, "需要": True, "不需要": False}
+
+ONBOARDING_CSS = """
+<style>
+[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"],
+[data-testid="stExpandSidebarButton"] {display:none !important;}
+/* Two halves of the screen: a fixed gradient panel on the left, the form on white on the right. */
+.stApp, [data-testid="stAppViewContainer"] {background:#ffffff !important;}
+.block-container {max-width:none !important; padding:0 !important;}
+.onb-left {
+  position:fixed; left:0; top:0; width:50vw; height:100vh; z-index:0;
+  padding:0 6vw; box-sizing:border-box;
+  background:
+    radial-gradient(circle at 8% 90%, rgba(168,246,206,.9), transparent 45%),
+    radial-gradient(circle at 95% 8%, rgba(226,250,222,.95), transparent 45%),
+    radial-gradient(circle at 92% 95%, rgba(214,250,240,.9), transparent 40%),
+    linear-gradient(135deg,#b9f6d8 0%,#d3f9dc 45%,#e4fbe0 75%,#dcfaf0 100%);
+  display:flex; flex-direction:column; justify-content:center;
+}
+.onb-agent {display:flex; align-items:center; gap:12px; margin-bottom:22px;}
+.onb-avatar {width:50px; height:50px; flex:none;}
+.onb-avatar .logo {width:50px; height:50px; display:block;}
+.onb-name {font-weight:720; color:#111111; font-size:1.12rem;}
+.onb-name .dot {display:inline-block; width:8px; height:8px; border-radius:50%;
+  background:#19d46b; margin-left:6px; vertical-align:middle;}
+.onb-role {color:#2b2b2b; font-size:.84rem;}
+.onb-left .onb-question {font-size:2.1rem; line-height:1.35; color:#111111; margin:0 0 14px; font-weight:400;}
+.onb-question b {font-weight:760;}
+.onb-left .onb-sub {color:#3d4a44; font-size:1rem; line-height:1.6; margin-bottom:26px;}
+.onb-steps {display:flex; gap:8px; flex-wrap:wrap;}
+.onb-steps span {padding:5px 12px; border-radius:999px; font-size:.8rem;
+  background:rgba(255,255,255,.6); color:#4a5a52; border:1px solid rgba(17,17,17,.08);}
+.onb-steps span.on {background:#111111; color:#ffffff;}
+.st-key-onb_form {
+  margin-left:50vw; width:50vw; min-height:100vh; box-sizing:border-box;
+  padding:56px 9vw; justify-content:center; background:#ffffff;
+}
+@media (max-width:760px) {
+  .onb-left {position:static; width:auto; height:auto; padding:48px 28px;}
+  .st-key-onb_form {margin-left:0; width:auto; min-height:0; padding:28px 22px;}
+}
+.st-key-onb_form label p {font-weight:680; color:#20374d;}
+/* Mint green accents on this page, matching the gradient on the left. */
+.st-key-onb_form button[data-variant="pills"][data-selected="true"] {
+  background:#e3faf0 !important; border-color:#1fcf8c !important; color:#0f3d2a !important;
+}
+.st-key-onb_form button[data-variant="pills"][data-selected="true"] * {color:#0f3d2a !important;}
+.st-key-onb_form label[data-testid="stRadioOption"][data-selected="true"] > div > div:first-child {
+  background:#1fcf8c !important; border-color:#1fcf8c !important;
+}
+.st-key-onb_form [data-baseweb="input"]:focus-within,
+.st-key-onb_form [data-baseweb="select"] > div:focus-within {border-color:#1fcf8c !important;}
+.st-key-onb_next button {background:#111111 !important; border-color:#111111 !important;
+  color:#ffffff !important; border-radius:999px !important; min-height:3rem !important; font-weight:700 !important;}
+.st-key-onb_next button * {color:#ffffff !important;}
+.st-key-onb_next button:hover {background:#333333 !important; border-color:#333333 !important;}
+.st-key-onb_next button:disabled {background:#b5b5b5 !important; border-color:#b5b5b5 !important;}
+</style>
+"""
+
+
+ONBOARDING_STEPS = ("岗位方向", "上传简历")
+
+
+def _onboarding_left(step: int, question: str, subtitle: str) -> None:
+    """引导页左半边：Agent 头像、这一页的问题和 ①② 步骤。问题文字由调用方写好。"""
+    st.markdown(ONBOARDING_CSS, unsafe_allow_html=True)
+    chips = "".join(
+        f'<span class="{"on" if i == step else ""}">{"✓" if i < step else "①②"[i - 1]} {name}</span>'
+        for i, name in enumerate(ONBOARDING_STEPS, start=1)
+    )
+    st.markdown(
+        '<div class="onb-left">'
+        '<div class="onb-agent"><div class="onb-avatar">' + LOGO_SVG + '</div><div>'
+        '<div class="onb-name">Career Agent<span class="dot"></span></div>'
+        '<div class="onb-role">你的求职助手</div></div></div>'
+        f'<div class="onb-question">{question}</div>'
+        f'<div class="onb-sub">{subtitle}</div>'
+        f'<div class="onb-steps">{chips}</div>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def _onboarding_nav(next_label: str) -> tuple[bool, bool]:
+    """引导页底部的「← 上一步」和黑色主按钮，返回 (上一步, 下一步) 是否被点击。"""
+    st.write("")
+    back_col, _, next_col = st.columns([1, 0.4, 1.6])
+    back = back_col.button("← 上一步", key="onb_back", use_container_width=True)
+    go = next_col.button(next_label, key="onb_next", type="primary", use_container_width=True)
+    return back, go
+
+
+UPLOAD_CSS = """
+<style>
+.onb-upload-icon {
+  width:132px; height:132px; border-radius:50%; background:#f3f5f4; margin:0 auto 22px;
+  display:flex; align-items:center; justify-content:center; font-size:3.4rem;
+}
+.st-key-onb_form [data-testid="stFileUploaderDropzone"] {
+  background:#f6fdf9; border:1.5px dashed #1fcf8c; border-radius:16px;
+}
+.st-key-onb_form .onb-hint {text-align:center; color:#333; font-size:.88rem; margin:4px 0 10px;}
+</style>
+"""
+
+
+def _render_onboarding_experience(workflow: CareerWorkflow, profile: ConfirmedProfile | None) -> None:
+    """新手引导第 2 页：上传简历（PDF 或 Word），没有文件也可以粘贴文字。"""
+    _onboarding_left(
+        2, "最后一步，<b>上传你的简历</b>",
+        "我会从简历里整理出你的经历，然后直接为你找岗位。"
+        "之后生成的每一句简历和求职信都会注明依据哪一条。",
+    )
+    st.markdown(UPLOAD_CSS, unsafe_allow_html=True)
+    with st.container(key="onb_form"):
+        st.markdown('<div class="onb-upload-icon">📄</div>', unsafe_allow_html=True)
+        uploaded = st.file_uploader(
+            "上传简历", type=["pdf", "docx"], label_visibility="collapsed",
+        )
+        st.markdown(
+            '<div class="onb-hint">支持 <b>PDF</b> 或 <b>Word（.docx）</b>，不超过 10MB。</div>',
+            unsafe_allow_html=True,
+        )
+        earlier = st.session_state.get("onboarding_file_name")
+        if earlier and uploaded is None:
+            st.caption(f"已读取「{earlier}」，可以直接继续，或重新上传一份。")
+        with st.expander("没有文件？直接粘贴文字"):
+            pasted = st.text_area(
+                "简历文字", value=st.session_state.get("onboarding_raw", ""), height=200,
+                label_visibility="collapsed",
+                placeholder="- Built an end-to-end ETL pipeline in Python, cutting runtime by 30%.\n"
+                            "- Developed Power BI dashboards for weekly sales tracking.",
+            )
+        if profile is not None:
+            if st.button(
+                f"保留现有的 {len(profile.facts)} 条经历，直接进入工作台 →", key="onb_keep", type="tertiary",
+            ):
+                _finish_onboarding(workflow, profile, profile.facts, "已更新求职方向，经历保持不变。")
+        back, go = _onboarding_nav("开始匹配岗位 →")
+        if back:
+            st.session_state["onboarding_raw"] = pasted
+            st.session_state["onboarding_step"] = 1
+            st.rerun()
+        if not go:
+            return
+        try:
+            if uploaded is not None:
+                text = read_resume(uploaded.name, uploaded.getvalue())
+                st.session_state["onboarding_file_name"] = uploaded.name
+                st.session_state["onboarding_resume_text"] = text
+            elif pasted.strip():
+                text = pasted
+                st.session_state.pop("onboarding_file_name", None)
+            elif st.session_state.get("onboarding_resume_text"):
+                text = st.session_state["onboarding_resume_text"]
+            else:
+                st.warning("请先上传简历文件，或展开「没有文件？直接粘贴文字」粘贴经历。")
+                return
+        except ResumeReadError as err:
+            st.error(str(err))
+            return
+        llm = get_llm()
+        with st.spinner("正在从简历中提取经历…" if llm else "正在拆分经历…"):
+            extraction = extract_facts(text, llm)
+        if not extraction.facts:
+            st.warning("没有找到可以用的经历。请检查文件内容，或改用粘贴文字。")
+            return
+        if extraction.used_model:
+            message = f"已从简历整理出 {len(extraction.facts)} 条经历并保存。"
+        elif llm is None:
+            message = (f"未配置 OpenAI，已按行拆分出 {len(extraction.facts)} 条经历。"
+                       "里面可能混有姓名、标题这类不是经历的行，建议配置 OpenAI 后重新上传。")
+        else:
+            message = (f"AI 提取这次没有成功，已按行拆分出 {len(extraction.facts)} 条经历。"
+                       "可以稍后点左侧「↻ 重新上传简历」再试一次。")
+        _finish_onboarding(workflow, profile, extraction.facts, message, kind="success" if extraction.used_model else "info")
+
+
+def _finish_onboarding(
+    workflow: CareerWorkflow,
+    profile: ConfirmedProfile | None,
+    facts: tuple[CandidateFact, ...],
+    message: str,
+    kind: str = "success",
+) -> None:
+    """保存引导里得到的方向和经历，进入工作台的岗位发现页。"""
+    prefs = st.session_state.get("onboarding_prefs") or (profile.preferences if profile else None)
+    if prefs is None:
+        st.error("还没有选择求职方向，请点「← 上一步」先选择。")
+        return
+    try:
+        confirmed = workflow.confirm_profile(ConfirmedProfile(
+            candidate_id=profile.candidate_id if profile is not None else "my-profile",
+            facts=tuple(facts), preferences=prefs,
+        ))
+    except WorkflowError as err:
+        st.error(_friendly_error(err))
+        return
+    st.session_state["active_profile"] = confirmed
+    _save_cached_profile(confirmed)
+    for key in ("onboarding_raw", "onboarding_prefs", "onboarding_reopen", "onboarding_step",
+                "draft_facts_text", "onboarding_file_name", "onboarding_resume_text"):
+        st.session_state.pop(key, None)
+    st.session_state["workspace_page"] = "岗位发现"
+    _flash(message, kind)
+    st.rerun()
+
+
+def _render_onboarding_role(workflow: CareerWorkflow, profile: ConfirmedProfile | None) -> None:
+    """新手引导第 1 页：先问用户想找什么岗位，一屏只做这一件事。
+
+    已有档案的用户点「重新上传简历」也会回到这里，表单预填当前的选择。
+    """
+    saved = st.session_state.get("onboarding_prefs") or (profile.preferences if profile else None)
+    _onboarding_left(
+        1, "先告诉我，<b>你想找什么样的岗位？</b>",
+        "我会按这个方向帮你筛选岗位、定制简历和求职信、准备模拟面试。每一步都可以返回修改。",
+    )
+    with st.container(key="onb_form"):
+        groups = list(ROLE_GROUPS)
+        saved_group = next(
+            (g for g, roles in ROLE_GROUPS.items() if saved and saved.role in roles), None
+        )
+        group = st.selectbox(
+            "岗位方向 *", groups, index=groups.index(saved_group) if saved_group else None,
+            placeholder="点击选择你想找的岗位方向",
+        )
+        role = None
+        if group:
+            role = st.pills(
+                "具体岗位", ROLE_GROUPS[group], selection_mode="single",
+                default=saved.role if saved_group == group else None,
+            )
+        typed = st.text_input(
+            "列表里没有？直接输入岗位名称",
+            value=saved.role if saved and not saved_group else "",
+            placeholder="例如：Supply Chain Analyst",
+        ).strip()
+        role = typed or role
+
+        cities = list(CITY_OPTIONS)
+        saved_city = saved.location if saved else "Singapore"
+        if saved_city not in cities:
+            cities.append(saved_city)
+        city = st.selectbox(
+            "目标城市 *", cities, index=cities.index(saved_city),
+            accept_new_options=True, help="列表里没有的城市可以直接输入",
+        )
+        visa_labels = list(VISA_CHOICES)
+        saved_visa = next(
+            (k for k, v in VISA_CHOICES.items() if saved and v == saved.needs_visa_sponsorship), "暂不确定"
+        )
+        visa = st.radio(
+            "是否需要工作签证担保", visa_labels, index=visa_labels.index(saved_visa), horizontal=True,
+        )
+        salary = st.number_input(
+            "最低月薪（新币，选填，0 表示不限）", min_value=0, step=100,
+            value=(saved.minimum_monthly_salary_sgd or 0) if saved else 0,
+        )
+        st.write("")
+        _, mid, _ = st.columns([1, 1.4, 1])
+        go = mid.button(
+            "下一步 →", key="onb_next", type="primary", use_container_width=True,
+            disabled=not role, help=None if role else "请先选择或输入岗位",
+        )
+        if not role:
+            st.caption("选择一个岗位方向和具体岗位后，就可以进入下一步。")
+        if go and role:
+            st.session_state["onboarding_prefs"] = JobPreferences(
+                role, (city or "Singapore").strip(), int(salary) if salary else None, VISA_CHOICES[visa],
+            )
+            st.session_state["onboarding_step"] = 2
+            st.rerun()
+        if profile is not None:
+            st.button("← 不改了，回到工作台", key="onb_cancel", type="tertiary", on_click=_close_onboarding)
+            return
+        st.divider()
+        if st.button("不想填？先用示例档案体验", key="onb_demo", type="tertiary"):
+            try:
+                confirmed = workflow.confirm_profile(DEMO_PROFILE)
+                st.session_state["active_profile"] = confirmed
+                st.session_state.pop("onboarding_prefs", None)
+                _save_cached_profile(confirmed)
+                _flash("已切换到示例档案（演示用）。")
+                st.rerun()
+            except WorkflowError as err:
+                st.error(_friendly_error(err))
+
+
+def _reopen_onboarding() -> None:
+    """侧边栏「重新上传简历」：回到引导第 1 页，表单预填当前的方向。"""
+    st.session_state["onboarding_step"] = 1
+    st.session_state["onboarding_reopen"] = True
+
+
+def _close_onboarding() -> None:
+    """已有档案的用户不改了，直接回到工作台。"""
+    for key in ("onboarding_prefs", "onboarding_reopen", "onboarding_step"):
+        st.session_state.pop(key, None)
+
+
+# 品牌图标：黑色圆角方块里一颗薄荷绿星芒，引导页和侧边栏共用。用 SVG 画，不依赖表情符号字体。
+LOGO_SVG = (
+    '<svg class="logo" viewBox="0 0 48 48" aria-hidden="true">'
+    '<rect width="48" height="48" rx="14" fill="#111"/>'
+    '<path d="M24 10C25.3 19.5 28.5 22.7 38 24C28.5 25.3 25.3 28.5 24 38C22.7 28.5 19.5 25.3 10 24'
+    'C19.5 22.7 22.7 19.5 24 10Z" fill="#1fcf8c"/>'
+    '<path d="M36 8.5C36.4 11.3 36.9 11.6 39.5 12C36.9 12.4 36.4 12.7 36 15.5C35.6 12.7 35.1 12.4 32.5 12'
+    'C35.1 11.6 35.6 11.3 36 8.5Z" fill="#fff"/></svg>'
+)
 
 
 def _go_to_page(page_name: str) -> None:
@@ -219,31 +1274,36 @@ def _show_flash() -> None:
 def main() -> None:
     st.set_page_config(
         page_title="Career Agent | Workspace",
-        page_icon="💼",
+        page_icon=LOGO_SVG,  # 标签页图标与引导页、侧边栏的星芒一致
         layout="wide",
         initial_sidebar_state="expanded",
     )
     st.markdown("""
     <style>
     :root {
-      --bg:#f3f7fb;
-      --surface:#fbfdff;
-      --surface-blue:#eaf2f9;
-      --surface-blue-2:#e1edf7;
-      --line:#d9e5ef;
-      --line-strong:#c7d8e6;
-      --ink:#26384a;
-      --ink-strong:#182a3b;
-      --muted:#718397;
-      --accent:#789bb8;
-      --accent-strong:#557b9c;
-      --accent-soft:#dceaf5;
+      --bg:#f8fbf9;
+      --surface:#ffffff;
+      --surface-blue:#effbf5;
+      --surface-blue-2:#e3faf0;
+      --line:#e3e9e6;
+      --line-strong:#cfd8d4;
+      --ink:#1f2a26;
+      --ink-strong:#111111;
+      --muted:#6b7a73;
+      --accent:#1fcf8c;
+      --accent-strong:#14a86f;
+      --accent-soft:#e3faf0;
     }
 
     .stApp,
     [data-testid="stAppViewContainer"] {
       background:var(--bg);
       color:var(--ink);
+    }
+    /* Streamlit's top bar: transparent so the page background shows through. It stays,
+       because it holds the menu and the button that reopens a collapsed sidebar. */
+    [data-testid="stHeader"] {
+      background:transparent;
     }
 
     .block-container {
@@ -260,18 +1320,20 @@ def main() -> None:
 
     /* Sidebar: light surface by default, dark text on white/light areas. */
     [data-testid="stSidebar"] {
-      background:#eaf2f8;
+      background:#f2fbf6;
       border-right:1px solid var(--line);
     }
     [data-testid="stSidebar"] .brand-title {
-      color:#20384e !important;
+      display:flex; align-items:center; gap:10px;
+      color:#111111 !important;
       font-size:1.32rem;
       font-weight:760;
       margin:8px 0 2px;
       letter-spacing:-.02em;
     }
+    [data-testid="stSidebar"] .brand-title .logo {width:32px; height:32px; flex:none;}
     [data-testid="stSidebar"] .brand-caption {
-      color:#71879a !important;
+      color:#6b7a73 !important;
       font-size:.72rem;
       letter-spacing:.10em;
       margin-bottom:18px;
@@ -280,32 +1342,32 @@ def main() -> None:
     [data-testid="stSidebar"] label,
     [data-testid="stSidebar"] span,
     [data-testid="stSidebar"] small {
-      color:#31465a;
+      color:#2b3631;
     }
 
     /* White controls: force dark text for readability. */
     [data-testid="stSidebar"] input,
     [data-testid="stSidebar"] textarea {
-      color:#24384b !important;
+      color:#1f2a26 !important;
       background:#ffffff !important;
-      -webkit-text-fill-color:#24384b !important;
+      -webkit-text-fill-color:#1f2a26 !important;
     }
     [data-testid="stSidebar"] [data-baseweb="input"],
     [data-testid="stSidebar"] [data-baseweb="base-input"],
     [data-testid="stSidebar"] [data-baseweb="select"] > div {
       background:#ffffff !important;
-      color:#24384b !important;
+      color:#1f2a26 !important;
     }
     [data-testid="stSidebar"] [data-testid="stExpander"] {
-      background:#f9fbfd;
-      border:1px solid #d4e1ec;
+      background:#ffffff;
+      border:1px solid #e3e9e6;
       border-radius:12px;
     }
     [data-testid="stSidebar"] [data-testid="stExpander"] * {
-      color:#31465a;
+      color:#2b3631;
     }
 
-    /* Minimal navigation. Selected item uses darker background + light text. */
+    /* Minimal navigation. Selected item is black with white text, like the onboarding steps. */
     [data-testid="stSidebar"] [role="radiogroup"] {
       gap:3px;
     }
@@ -317,43 +1379,45 @@ def main() -> None:
       transition:background .12s ease, border-color .12s ease;
     }
     [data-testid="stSidebar"] [role="radiogroup"] label:hover {
-      background:#e1edf6;
-      border-color:#d0dfeb;
+      background:#e3faf0;
+      border-color:#c4efd9;
     }
     [data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) {
-      background:#6689a6;
-      border-color:#6689a6;
+      background:#111111;
+      border-color:#111111;
     }
     [data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) p,
     [data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) span {
-      color:#f7fbff !important;
+      color:#ffffff !important;
       font-weight:650;
     }
 
-    /* Header is intentionally pale, not saturated. */
+    /* Header uses the onboarding panel's mint gradient. */
     .hero {
       margin-top:0.45rem;
-      background:linear-gradient(118deg,#e7f1f9 0%,#edf5fb 70%,#e3eef7 100%);
-      border:1px solid #d5e4ef;
+      background:
+        radial-gradient(circle at 6% 100%, rgba(168,246,206,.75), transparent 45%),
+        linear-gradient(118deg,#d3f9dc 0%,#e4fbe0 60%,#dcfaf0 100%);
+      border:1px solid #cdeedd;
       border-radius:20px;
       padding:27px 31px;
       color:var(--ink);
       margin-bottom:18px;
-      box-shadow:0 8px 24px rgba(58,86,112,.045);
+      box-shadow:0 8px 24px rgba(20,80,50,.05);
     }
     .hero h1 {
       font-size:1.95rem;
-      color:#20374d !important;
+      color:#111111 !important;
       margin:0 0 7px;
       font-weight:760 !important;
     }
     .hero p {
-      color:#61788d;
+      color:#3d4a44;
       margin:0;
       font-size:.94rem;
     }
     .hero .eyebrow {
-      color:#718ca3;
+      color:#2f7a57;
       font-size:.72rem;
       font-weight:700;
       letter-spacing:.14em;
@@ -366,24 +1430,24 @@ def main() -> None:
       font-weight:700;
       letter-spacing:.105em;
       text-transform:uppercase;
-      color:#7890a5;
+      color:#5c6b64;
       margin:23px 0 9px;
     }
     .job-banner {
       padding:13px 17px;
       border-radius:12px;
-      background:#edf5fb;
-      border:1px solid #d4e3ee;
-      color:#567086;
+      background:#f3fcf7;
+      border:1px solid #cdeedd;
+      color:#3d4a44;
       margin:10px 0 17px;
     }
-    .job-banner b {color:#29445b;}
+    .job-banner b {color:#111111;}
     .soft-note {
       padding:14px 17px;
       border-radius:12px;
-      background:#fbfdff;
+      background:#ffffff;
       border:1px solid var(--line);
-      color:#62778a;
+      color:#5c6b64;
       margin:9px 0;
     }
 
@@ -393,52 +1457,76 @@ def main() -> None:
       border:1px solid var(--line);
       border-radius:15px;
       padding:17px 18px;
-      box-shadow:0 4px 15px rgba(52,82,110,.025);
+      box-shadow:0 4px 15px rgba(20,60,40,.03);
     }
     [data-testid="stMetricValue"] {
       font-weight:740;
-      color:#29465e;
+      color:#111111;
     }
     [data-testid="stMetricLabel"] {
-      color:#74879a;
+      color:#5c6b64;
     }
     [data-testid="stVerticalBlockBorderWrapper"] > div {
       border-radius:15px !important;
       border-color:var(--line) !important;
     }
     [data-testid="stForm"] {
-      background:#fbfdff;
+      background:#ffffff;
       border:1px solid var(--line);
       border-radius:15px;
       padding:16px;
     }
     [data-testid="stExpander"] {
-      background:#fbfdff;
+      background:#ffffff;
       border:1px solid var(--line);
       border-radius:12px;
     }
 
-    /* Buttons: quiet by default, muted blue for primary. */
-    div.stButton > button,
-    div.stDownloadButton > button {
-      border-radius:10px;
+    /* Buttons: white by default, black for primary, as on the onboarding pages. */
+    div.stButton button,
+    div.stDownloadButton button {
+      border-radius:999px;
       min-height:2.65rem;
       font-weight:620;
-      border-color:#cfdeea;
-      color:#35516a;
-      background:#f9fcfe;
+      border-color:#d9e1dd;
+      color:#1f2a26;
+      background:#ffffff;
     }
-    div.stButton > button:hover,
-    div.stDownloadButton > button:hover {
-      border-color:#aac1d3;
-      color:#29465e;
-      background:#f1f7fb;
+    div.stButton button:hover,
+    div.stDownloadButton button:hover {
+      border-color:#111111;
+      color:#111111;
+      background:#ffffff;
     }
-    div.stButton > button[kind="primary"] {
-      background:#6f91ad;
-      border-color:#6f91ad;
+    div.stButton button[kind="primary"] {
+      background:#111111;
+      border-color:#111111;
       color:#ffffff;
     }
+    div.stButton button[kind="primary"]:hover {
+      background:#333333;
+      border-color:#333333;
+      color:#ffffff;
+    }
+    div.stButton button[kind="primary"] * {color:#ffffff;}
+    .timeline {display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:2px 0 12px;}
+    .tl-step {display:inline-flex; flex-direction:column; padding:6px 12px; border-radius:12px;
+      background:#f2f4f3; color:#9aa8a1; border:1px solid #e3e9e6; min-width:84px;}
+    .tl-step b {font-size:.84rem; font-weight:650;}
+    .tl-step i {font-style:normal; font-size:.74rem;}
+    .tl-step.done {background:#e3faf0; color:#0f3d2a; border-color:#c4efd9;}
+    .tl-arrow {color:#9aa8a1;}
+    .status-pill {display:inline-block; padding:4px 12px; border-radius:999px; font-size:.82rem;
+      font-weight:650; background:#f2f4f3; color:#3d4a44; float:right;}
+    .status-pill.s-applied, .status-pill.s-interviewing {background:#111111; color:#ffffff;}
+    .status-pill.s-offer {background:#1fcf8c; color:#ffffff;}
+    .status-pill.s-rejected, .status-pill.s-withdrawn {background:#f2f4f3; color:#9aa8a1;}
+    div.stFormSubmitButton button {border-radius:999px; min-height:2.65rem; font-weight:620;}
+    div.stFormSubmitButton button[kind="primaryFormSubmit"] {
+      background:#111111; border-color:#111111; color:#ffffff;
+    }
+    div.stFormSubmitButton button[kind="primaryFormSubmit"]:hover {background:#333333; border-color:#333333;}
+    div.stFormSubmitButton button[kind="primaryFormSubmit"] * {color:#ffffff;}
 
     [data-testid="stDataFrame"] {
       border-radius:12px;
@@ -447,33 +1535,33 @@ def main() -> None:
     }
 
     .report-score {
-      background:#eaf3f9;
-      border:1px solid #d2e1ec;
+      background:#e3faf0;
+      border:1px solid #c4efd9;
       border-radius:14px;
       padding:16px 18px;
       margin:4px 0 12px;
     }
     .report-score .number {
       font-size:1.65rem;
-      color:#355873;
+      color:#0f3d2a;
       font-weight:760;
       line-height:1.05;
     }
     .report-score .label {
       font-size:.76rem;
-      color:#71879b;
+      color:#5c6b64;
       margin-top:5px;
     }
     .report-list {
-      background:#fbfdff;
+      background:#ffffff;
       border:1px solid var(--line);
       border-radius:12px;
       padding:14px 16px;
       min-height:118px;
     }
-    .report-list b {color:#314d64;}
+    .report-list b {color:#111111;}
     .report-list ul {padding-left:1.15rem;margin:.45rem 0 0;}
-    .report-list li {color:#607589;margin:.25rem 0;}
+    .report-list li {color:#3d4a44;margin:.25rem 0;}
     .mini-flow {
       display:flex;
       flex-direction:column;
@@ -487,15 +1575,15 @@ def main() -> None:
       text-align:center;
       padding:8px 12px;
       border-radius:10px;
-      background:#f8fbfd;
-      border:1px solid #cfdde8;
-      color:#365169;
+      background:#ffffff;
+      border:1px solid #d9e1dd;
+      color:#1f2a26;
       font-size:.84rem;
       font-weight:620;
       line-height:1.25;
     }
     .mini-arrow {
-      color:#8aa0b3;
+      color:#9aa8a1;
       font-size:.92rem;
       line-height:1;
       height:13px;
@@ -503,6 +1591,21 @@ def main() -> None:
       align-items:center;
       justify-content:center;
     }
+
+    .chip {
+      display:inline-block;
+      padding:3px 10px;
+      margin:2px 4px 2px 0;
+      border-radius:999px;
+      font-size:.82rem;
+      line-height:1.5;
+      border:1px solid;
+    }
+    .chip-have {background:#e8f5ec;border-color:#bfe0c9;color:#2f6b43;}
+    .chip-gap {background:#fdf1e4;border-color:#f0d2ad;color:#8a5a1f;}
+    .chip-unknown {background:#f2f4f3;border-color:#dde3e0;color:#5c6b64;}
+    .chip-row {margin:4px 0 8px;}
+    .chip-row .chip-title {font-size:.8rem;color:#5c6b64;margin-right:6px;font-weight:650;}
 
     @media(max-width:760px) {
       .block-container {padding-top:1rem;}
@@ -514,41 +1617,22 @@ def main() -> None:
 
     extra_interview_sources: list = st.session_state.setdefault("manual_interview_sources", [])
 
-    # 侧边栏：品牌、页面导航，开发者选项放在最下面
+    # 侧边栏：品牌、页面导航，最下面是重新上传简历
     with st.sidebar:
-        st.markdown('<div class="brand-title">Career Agent</div><div class="brand-caption">SC6117 · CAREER WORKSPACE</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="brand-title">{LOGO_SVG}Career Agent</div><div class="brand-caption">SC6117 · CAREER WORKSPACE</div>', unsafe_allow_html=True)
         st.caption("WORKSPACE")
         st.divider()
-        pages = [
-            "工作台概览",
-            "档案与偏好",
-            "岗位发现",
-            "CV 与求职信",
-            "模拟面试",
-            "投递追踪",
-        ]
-        # 第一次打开（还没有保存过档案）时，从「档案与偏好」开始。
-        if (
-            "workspace_page" not in st.session_state
-            and st.session_state.get("active_profile") is None
-            and _load_cached_profile() is None
-        ):
-            st.session_state["workspace_page"] = "档案与偏好"
-        page = st.radio("导航", pages, key="workspace_page", label_visibility="collapsed")
+        # 工作台按求职顺序排：先看岗位，选定后润色简历，再练面试，最后追踪投递。
+        pages = ["岗位发现", "简历润色", "模拟面试", "投递追踪"]
+        if "_goto_page" in st.session_state:
+            st.session_state["workspace_page"] = st.session_state.pop("_goto_page")
+        nav_slot = st.container()  # 导航要等到知道每一步的状态后再画
         st.divider()
+        reupload_slot = st.container()  # 有档案时才显示「重新上传简历」
         st.caption("求职过程中的每一步，都有迹可循。")
 
-        with st.expander("开发者选项", expanded=False):
-            st.caption(f"LLM: {llm_status()}")
-            adapter_mod = st.text_input(
-                "全组集成模块名",
-                value=TEAM_MODULE,
-                key="adapter_module",
-                help="与命令行 --integration 相同。默认加载全组模块；清空则使用内置样例。",
-            ).strip()
-
     try:
-        workflow = _init_workflow(adapter_mod or None, extra_interview_sources)
+        workflow = _init_workflow(TEAM_MODULE, extra_interview_sources)
     except IntegrationError as err:
         st.error(f"加载全组模块失败：{err}")
         st.stop()
@@ -563,30 +1647,46 @@ def main() -> None:
     elif st.session_state["active_profile"] is not None:
         workflow.confirm_profile(st.session_state["active_profile"])
 
-    # 顶部全局状态横幅：所有模块共用候选人及岗位上下文。
-    profile: ConfirmedProfile | None = st.session_state["active_profile"]
-    selected_job = workflow.selected_job
+    # 第一次打开（或点了「重新上传简历」）：走两页新手引导，确认档案后才进入工作台。
+    if st.session_state.get("onboarding_reopen") or st.session_state["active_profile"] is None:
+        active = st.session_state["active_profile"]
+        onboarding_step = st.session_state.get("onboarding_step", 1)
+        if onboarding_step == 2:
+            _render_onboarding_experience(workflow, active)
+        else:
+            _render_onboarding_role(workflow, active)
+        st.stop()
 
-    overview = workflow.history() if profile is not None else {}
-    applications_overview = overview.get("applications", [])
-    today_overview = date.today()
-    due_overview = []
-    for a in applications_overview:
-        if (a.get("follow_up_on")
-                and a.get("status") in ("planned", "applied")):
-            try:
-                if date.fromisoformat(a["follow_up_on"]) <= today_overview:
-                    due_overview.append(a)
-            except ValueError:
-                pass
+    with reupload_slot:
+        st.button("↻ 重新上传简历", key="reupload_resume", on_click=_reopen_onboarding,
+                  use_container_width=True, help="换一份简历，或修改求职方向和城市")
+
+    # 顶部全局状态横幅：所有模块共用候选人及岗位上下文。
+    profile: ConfirmedProfile = st.session_state["active_profile"]
+    selected_job = workflow.selected_job
+    steps = workflow.progress()
+    page_states = {STEP_PAGES[s.key]: s.state for s in steps}
+    # 当前页面记在 workspace_page 里，导航只负责显示和切换。导航文字带有状态图标，
+    # 图标变化时 Streamlit 会把它当成新控件；用 index 恢复，就不会跳回第一页。
+    current_page = st.session_state.get("workspace_page", pages[0])
+    if current_page not in pages:  # 例如旧版本留下的「工作台概览」
+        current_page = pages[0]
+    with nav_slot:
+        page = st.radio(
+            "导航", pages, index=pages.index(current_page), label_visibility="collapsed",
+            format_func=lambda p: f"{STEP_ICONS[page_states[p]]}  {p}" if p in page_states else p,
+        )
+    st.session_state["workspace_page"] = page
+
+    # 进入岗位发现页时，按引导里填的方向和经历自动列出岗位；档案改了会重新搜索。
+    if page == "岗位发现" and st.session_state.get("matches_profile") != profile:
+        _search_jobs(workflow, profile)
 
     page_names = {
-        "工作台概览": ("OVERVIEW", "求职工作台", "把每一次机会，变成清晰的下一步。"),
-        "档案与偏好": ("STEP 01 / PROFILE", "候选人档案", "确认真实经历，让每份申请都有可靠依据。"),
-        "岗位发现": ("STEP 02 / DISCOVER", "发现适合你的岗位", "匹配理由、能力缺口和招聘来源，一目了然。"),
-        "CV 与求职信": ("STEP 03 / MATERIALS", "申请材料工作室", "为目标岗位定制内容，逐行审核事实依据。"),
-        "模拟面试": ("STEP 04 / INTERVIEW", "面试练习室", "练习真实问题，记录反馈，持续提高。"),
-        "投递追踪": ("STEP 05 / TRACKING", "申请进度中心", "管理投递状态，及时跟进重要机会。"),
+        "岗位发现": ("STEP 01 / DISCOVER", "发现适合你的岗位", "匹配理由、能力缺口和招聘来源，一目了然。"),
+        "简历润色": ("STEP 02 / RESUME", "简历润色", "按选定的岗位润色你的经历，逐条对照原文，由你决定用哪一版。"),
+        "模拟面试": ("STEP 03 / INTERVIEW", "面试练习室", "练习真实问题，记录反馈，持续提高。"),
+        "投递追踪": ("STEP 04 / TRACKING", "申请进度中心", "管理投递状态，及时跟进重要机会。"),
     }
     kicker, title, subtitle = page_names[page]
     st.markdown(
@@ -595,12 +1695,10 @@ def main() -> None:
         unsafe_allow_html=True,
     )
     _show_flash()
-    if profile is None and page != "档案与偏好":
-        st.info("请先确认你的档案。岗位推荐、简历材料和模拟面试都会依据你在档案里填写的经历。")
-        st.button("去填写档案", type="primary", on_click=_go_to_page, args=("档案与偏好",))
-        st.stop()
+    _render_stepper(steps, page)
+    _render_agent_card(workflow, steps, page, searched=bool(st.session_state.get("last_matches")))
     if _is_demo_profile(profile):
-        st.info("当前使用示例档案（演示用）。到「档案与偏好」粘贴你自己的简历，即可替换。")
+        st.info("当前使用示例档案（演示用）。点左侧「↻ 重新上传简历」，换成你自己的简历。")
     if selected_job:
         st.markdown(
             '<div class="job-banner">当前岗位　'
@@ -609,216 +1707,19 @@ def main() -> None:
             f'　<span style="opacity:.7">#{html.escape(selected_job.job_id)}</span></div>',
             unsafe_allow_html=True,
         )
-    elif page not in ("工作台概览", "档案与偏好"):
-        st.info("尚未选定岗位，请先到「岗位发现」搜索并选择目标岗位。")
 
-    if page == "工作台概览":
-        st.markdown('<div class="section-label">YOUR PIPELINE / 求职概况</div>', unsafe_allow_html=True)
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("已追踪岗位", len(applications_overview))
-        c2.metric("已投递", sum(a["status"] == "applied" for a in applications_overview))
-        c3.metric("面试阶段", sum(a["status"] == "interviewing" for a in applications_overview))
-        c4.metric("待跟进", len(due_overview))
-        left, right = st.columns([3, 1], gap="large")
-        with left:
-            st.markdown('<div class="section-label">RECENT ACTIVITY / 最近申请</div>', unsafe_allow_html=True)
-            if applications_overview:
-                st.dataframe(
-                    _application_rows(list(reversed(applications_overview))[:8]),
-                    hide_index=True, use_container_width=True,
-                )
-            else:
-                st.markdown('<div class="soft-note">还没有投递记录。先发现一个心仪的岗位吧。</div>', unsafe_allow_html=True)
-            st.markdown('<div class="section-label">QUICK ACTIONS / 快捷开始</div>', unsafe_allow_html=True)
-            q1, q2, q3 = st.columns(3)
-            q1.button(
-                "搜索岗位",
-                use_container_width=True,
-                on_click=_go_to_page,
-                args=("岗位发现",),
-            )
-            q2.button(
-                "定制材料",
-                use_container_width=True,
-                on_click=_go_to_page,
-                args=("CV 与求职信",),
-            )
-            q3.button(
-                "更新进度",
-                use_container_width=True,
-                on_click=_go_to_page,
-                args=("投递追踪",),
-            )
-        with right:
-            st.markdown('<div class="section-label">NEXT UP / 下一步</div>', unsafe_allow_html=True)
-            with st.container(border=True):
-                st.markdown("**当前求职方向**")
-                st.write(profile.preferences.role)
-                st.caption(f"{profile.preferences.location} · 档案：{profile.candidate_id}")
-                st.divider()
-                st.markdown("**需要跟进**")
-                if due_overview:
-                    for a in due_overview[:5]:
-                        st.warning(f"{a['job_id']} · {a['follow_up_on']}")
-                else:
-                    st.success("目前没有到期的跟进事项")
-            st.markdown('<div class="section-label">WORKFLOW / 五步求职流程</div>', unsafe_allow_html=True)
-            st.markdown(
-                """
-                <div class="mini-flow">
-                  <div class="mini-step">确认档案</div>
-                  <div class="mini-arrow">↓</div>
-                  <div class="mini-step">搜索岗位</div>
-                  <div class="mini-arrow">↓</div>
-                  <div class="mini-step">定制材料</div>
-                  <div class="mini-arrow">↓</div>
-                  <div class="mini-step">模拟面试</div>
-                  <div class="mini-arrow">↓</div>
-                  <div class="mini-step">投递追踪</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-        st.stop()
+    # ==================== 页面 1：岗位匹配与选岗 ====================
+    if page == "岗位发现":
 
-    # ==================== 页面 1：档案与偏好 ====================
-    if page == "档案与偏好":
-
-        st.caption("生成的每一句简历和求职信都必须对应这里的一条经历；修改档案后需要重新确认并选择岗位。")
-
-        # 第一步：粘贴简历。这是新用户的主要入口。
-        with st.container(border=True):
-            st.markdown("#### ① 粘贴你的简历")
-            raw_cv_input = st.text_area(
-                "粘贴你的项目、实习或工作经历（每行一条，系统自动编号 F01、F02…）",
-                height=150,
-                placeholder="- Built an end-to-end ETL pipeline in Python reducing runtime by 30%.\n- Developed interactive PowerBI dashboards for weekly sales tracking.",
-            )
-            p1, p2, _ = st.columns([1.8, 1.8, 2.4])
-            if p1.button("⚡ 拆分经历并填入下方表单", type="primary", use_container_width=True):
-                converted = _parse_raw_cv_to_facts(raw_cv_input)
-                if converted:
-                    st.session_state["draft_facts_text"] = converted
-                    st.success("已拆分！请在下方检查经历和求职偏好，然后点击【确认并保存档案】。")
-                else:
-                    st.warning("未检测到有效经历行，请至少输入一行描述。")
-            if p2.button("先用示例档案体验", use_container_width=True):
-                try:
-                    confirmed = workflow.confirm_profile(DEMO_PROFILE)
-                    st.session_state["active_profile"] = confirmed
-                    st.session_state.pop("draft_facts_text", None)
-                    _save_cached_profile(confirmed)
-                    _flash("已切换到示例档案（演示用）。")
-                    st.rerun()
-                except WorkflowError as err:
-                    st.error(str(err))
-
-        # 第二步：检查并确认。第一次打开时表单是空白的，不预填示例人物的经历。
-        # 拆分结果保留到档案保存成功为止，保存失败时不会丢失。
-        default_facts_text = st.session_state.get(
-            "draft_facts_text",
-            "\n".join(f"{f.fact_id} | {f.text} | {f.source_excerpt}" for f in profile.facts)
-            if profile is not None else "",
-        )
-        current_prefs = profile.preferences if profile is not None else JobPreferences("", "Singapore")
-
-        st.markdown("#### ② 检查经历和求职偏好，然后确认")
-        with st.form("profile_form"):
-            c1, c2, c3, c4 = st.columns([1.2, 1.3, 1.1, 1.2])
-            cand_id = c1.text_input("档案名称", value=profile.candidate_id if profile is not None else "my-profile")
-            role = c2.text_input("目标岗位", value=current_prefs.role, placeholder="例如：Data Analyst")
-            loc = c3.text_input("目标城市", value=current_prefs.location)
-            salary_val = current_prefs.minimum_monthly_salary_sgd or 0
-            salary = c4.number_input("最低月薪（新币，0 表示不限）", min_value=0, step=100, value=int(salary_val))
-
-            visa_options = {
-                "未说明": None,
-                "需要": True,
-                "不需要": False,
-            }
-            current_visa_label = next(
-                k for k, v in visa_options.items() if v == current_prefs.needs_visa_sponsorship
-            )
-            visa_choice = st.selectbox(
-                "是否需要工作签证担保",
-                list(visa_options.keys()),
-                index=list(visa_options.keys()).index(current_visa_label),
-            )
-
-            st.markdown("#### 我的经历（每行：`编号 | 一句话概括 | 简历原文`）")
-            raw_facts = st.text_area("经历列表", value=default_facts_text, height=220)
-
-            submitted = st.form_submit_button("✅ 确认并保存档案", type="primary")
-
-        if submitted:
-            try:
-                if not (cand_id.strip() and role.strip() and loc.strip()):
-                    raise WorkflowError("请填写档案名称、目标岗位和目标城市。")
-                if not raw_facts.strip():
-                    raise WorkflowError("请至少填写一条经历，可以先在上方粘贴简历并拆分。")
-                parsed_facts = []
-                for line in raw_facts.strip().splitlines():
-                    if not line.strip():
-                        continue
-                    parts = [p.strip() for p in line.split("|")]
-                    if len(parts) < 2:
-                        raise WorkflowError(f"格式不对，请用 `编号 | 一句话概括 | 简历原文` 的格式：{line}")
-                    fid, ftext = parts[0], parts[1]
-                    fexcerpt = parts[2] if len(parts) >= 3 and parts[2] else ftext
-                    parsed_facts.append(CandidateFact(fid, ftext, fexcerpt))
-
-                new_profile = ConfirmedProfile(
-                    candidate_id=cand_id.strip(),
-                    facts=tuple(parsed_facts),
-                    preferences=JobPreferences(
-                        role=role.strip(),
-                        location=loc.strip(),
-                        minimum_monthly_salary_sgd=int(salary) if salary > 0 else None,
-                        needs_visa_sponsorship=visa_options[visa_choice],
-                    ),
-                )
-                confirmed = workflow.confirm_profile(new_profile)
-                st.session_state["active_profile"] = confirmed
-                st.session_state.pop("draft_facts_text", None)
-                _save_cached_profile(confirmed)
-                _flash("档案已确认并保存，刷新页面后仍会保留。")
-                st.rerun()
-            except WorkflowError as err:
-                st.error(str(err))
-
-        with st.expander("开发测试：上传档案文件（JSON）", expanded=False):
-            uploaded_file = st.file_uploader("选择档案文件（JSON）", type=["json"])
-            if uploaded_file is not None:
-                if st.button("载入此档案", use_container_width=False):
-                    try:
-                        raw_json = json.loads(uploaded_file.getvalue().decode("utf-8-sig"))
-                        loaded_prof = _deserialize_profile(raw_json)
-                        confirmed = workflow.confirm_profile(loaded_prof)
-                        st.session_state["active_profile"] = confirmed
-                        st.session_state.pop("draft_facts_text", None)
-                        _save_cached_profile(confirmed)
-                        _flash("已载入并确认档案。")
-                        st.rerun()
-                    except Exception as err:
-                        st.error(f"档案文件无法读取或内容不完整：{err}")
-
-    # ==================== 页面 2：岗位匹配与选岗 ====================
-    elif page == "岗位发现":
-
-        if st.button("搜索匹配岗位", type="primary"):
-            try:
-                st.session_state["last_matches"] = workflow.search()
-                saved_id = st.session_state.get("last_selected_job_id")
-                if saved_id and workflow.selected_job is None:
-                    if any(m.job.job_id == saved_id for m in st.session_state["last_matches"]):
-                        workflow.select_job(saved_id)
-                        st.rerun()
-            except WorkflowError as err:
-                st.error(str(err))
+        if st.button("↻ 重新搜索岗位"):
+            _search_jobs(workflow, profile)
+            st.rerun()
 
         matches = st.session_state.get("last_matches", ())
         if not matches:
-            st.info("点击上方按钮检索岗位。选定岗位后，后续生成材料、面试和追踪将自动沿用该岗位。")
+            st.info("暂时没有找到匹配的岗位。可以点「↻ 重新搜索岗位」，或点左侧「↻ 重新上传简历」调整求职方向。")
+        elif all(m.job.source_url.startswith("https://example.com/") for m in matches):
+            st.caption("🧪 目前是示例岗位（合成数据），按你的经历关键词排序。接入真实岗位来源后会自动替换。")
         for match in matches:
             job = match.job
             is_current = selected_job is not None and selected_job.job_id == job.job_id
@@ -827,492 +1728,107 @@ def main() -> None:
                 with c_info:
                     st.markdown(f"### {job.title} — {job.company} (`{job.location}`)")
                     st.write(job.description)
-                    st.markdown(f"**✅ 匹配理由：** {', '.join(match.match_reasons)}")
-                    st.markdown(f"**⚠️ 能力缺口：** {', '.join(match.gaps) if match.gaps else '无'}")
                     st.markdown(
-                        f"**❓ 待确认信息：** {', '.join(match.unknown_fields) if match.unknown_fields else '无'} | [查看原始招聘链接]({job.source_url})"
+                        _chip_row("✅ 你具备", match.match_reasons, "have")
+                        + _chip_row("⚠️ 你还缺少", match.gaps or ("暂未发现",), "gap")
+                        + _chip_row(
+                            "❓ 招聘信息没写明",
+                            [_label(f, UNKNOWN_FIELD_LABELS) for f in match.unknown_fields] or ["无"],
+                            "unknown",
+                        ),
+                        unsafe_allow_html=True,
                     )
+                    st.markdown(f"[查看原始招聘链接]({job.source_url})")
                 with c_act:
                     st.write("")
                     if is_current:
                         st.success("🎯 已选定")
-                    elif st.button("选定此岗位", key=f"sel_{job.job_id}", use_container_width=True):
+                    elif st.button(
+                        "选这个岗位 →", key=f"sel_{job.job_id}", type="primary", use_container_width=True,
+                    ):
                         try:
                             prev_q = workflow.pending_interview_question
                             workflow.select_job(job.job_id)
                             st.session_state["last_selected_job_id"] = job.job_id
+                            message = f"已选定「{job.title}」。下一步：润色你的简历，逐条对照原文。"
                             if prev_q is not None and workflow.pending_interview_question is None:
-                                _flash("已切换岗位，上一岗位的未完成面试已自动结束。", "info")
+                                message += "上一岗位的未完成面试已自动结束。"
+                            _flash(message)
+                            st.session_state["_goto_page"] = "简历润色"
                             st.rerun()
                         except WorkflowError as err:
-                            st.error(str(err))
+                            st.error(_friendly_error(err))
 
-    # ==================== 页面 3：材料定制与审核 ====================
-    elif page == "CV 与求职信":
+    # ==================== 简历润色 ====================
+    elif page == "简历润色":
+        _render_resume_review(workflow, profile, selected_job)
 
-        if st.button("生成当前岗位定制材料", type="primary"):
-            try:
-                saved = workflow.generate_materials()
-                st.session_state["current_material_id"] = saved.material_id
-                st.success(f"生成成功！材料编号：#{saved.material_id}")
-            except WorkflowError as err:
-                st.error(str(err))
-
-        history_data = workflow.history()
-        materials_list = history_data["materials"]
-        if not materials_list:
-            st.info("暂无已生成材料，请先选定岗位并点击上方生成按钮。")
-            return
-
-        mat_options = {
-            f"#{m['material_id']} | {m['job']['title']} @ {m['job']['company']} [{_label(m['review_status'], REVIEW_LABELS)}]": m["material_id"]
-            for m in reversed(materials_list)
-        }
-        default_idx = 0
-        if "current_material_id" in st.session_state:
-            for idx, mid in enumerate(mat_options.values()):
-                if mid == st.session_state["current_material_id"]:
-                    default_idx = idx
-                    break
-
-        chosen_label = st.selectbox("选择查看/审核的材料版本", list(mat_options.keys()), index=default_idx)
-        mat_id = mat_options[chosen_label]
-        record = workflow.saved_material(mat_id)
-        draft = record["draft"]
-        evidence_map = {e["fact_id"]: e["source_excerpt"] for e in record["evidence"]}
-
-        st.caption(
-            f"审核状态：{_label(record['review_status'], REVIEW_LABELS)} | 修改自：{'#' + str(record['revision_of']) if record['revision_of'] else '初稿'} | 审核意见：{record['review_note'] or '无'}"
-        )
-
-        col_trace, col_preview = st.columns([3.2, 2.5])
-
-        with col_trace:
-            st.markdown("#### 🔍 逐行核对经历依据")
-            st.markdown("**📄 定制简历要点**")
-            for idx, line in enumerate(draft["resume"], 1):
-                with st.container(border=True):
-                    fids_badge = " ".join(f"`[{fid}]`" for fid in line["fact_ids"])
-                    st.markdown(f"**{idx}.** {line['text']}  {fids_badge}")
-                    for fid in line["fact_ids"]:
-                        src = evidence_map.get(fid, "未找到原文摘录")
-                        st.caption(f"↳ 原始依据 **{fid}**：_{src}_")
-
-            st.markdown("**✉️ 求职信段落**")
-            for idx, line in enumerate(draft["cover_letter"], 1):
-                with st.container(border=True):
-                    fids_badge = " ".join(f"`[{fid}]`" for fid in line["fact_ids"])
-                    st.markdown(f"**{idx}.** {line['text']}  {fids_badge}")
-                    for fid in line["fact_ids"]:
-                        src = evidence_map.get(fid, "未找到原文摘录")
-                        st.caption(f"↳ 原始依据 **{fid}**：_{src}_")
-
-            if draft["pending_items"]:
-                st.warning("岗位要求中尚未覆盖、需要你确认的内容：\n" + "\n".join(f"- {item}" for item in draft["pending_items"]))
-
-        with col_preview:
-            st.markdown("#### 📑 完整排版预览与导出")
-            full_md, full_txt = _render_full_document_preview(record["job"], draft)
-            with st.container(border=True):
-                st.markdown(full_md)
-
-            dl1, dl2 = st.columns(2)
-            dl1.download_button(
-                "⬇️ 下载 Markdown (.md)",
-                data=full_md,
-                file_name=f"application_{record['job']['job_id']}_v{mat_id}.md",
-                mime="text/markdown",
-                use_container_width=True,
-            )
-            dl2.download_button(
-                "⬇️ 下载纯文本 (.txt)",
-                data=full_txt,
-                file_name=f"application_{record['job']['job_id']}_v{mat_id}.txt",
-                mime="text/plain",
-                use_container_width=True,
-            )
-
-        st.divider()
-        st.markdown("#### ✍️ 审核与修改")
-        note_input = st.text_input("审核意见（需要修改时填写）", value=record["review_note"] or "")
-        b1, b2, _ = st.columns([1.5, 1.5, 3])
-        if b1.button("✅ 通过", use_container_width=True):
-            try:
-                workflow.review_material(mat_id, ReviewStatus.APPROVED, note=note_input)
-                _flash("已通过审核。")
-                st.rerun()
-            except WorkflowError as err:
-                st.error(str(err))
-        if b2.button("📝 需要修改", use_container_width=True):
-            try:
-                workflow.review_material(mat_id, ReviewStatus.CHANGES_REQUESTED, note=note_input)
-                _flash("已标记为需要修改。", "warning")
-                st.rerun()
-            except WorkflowError as err:
-                st.error(str(err))
-
-        with st.expander("修改并另存为新版本"):
-            with st.form(f"revise_form_{mat_id}"):
-                st.caption("每行格式：`文字 | 经历编号1,经历编号2`（只能引用档案里已有的经历编号）")
-                res_edit = st.text_area(
-                    "修改简历要点",
-                    value="\n".join(f"{l['text']} | {','.join(l['fact_ids'])}" for l in draft["resume"]),
-                    height=130,
-                )
-                cl_edit = st.text_area(
-                    "修改求职信段落",
-                    value="\n".join(f"{l['text']} | {','.join(l['fact_ids'])}" for l in draft["cover_letter"]),
-                    height=130,
-                )
-                if st.form_submit_button("💾 另存为新版本"):
-                    try:
-                        def _parse_lines(raw: str) -> tuple[DraftLine, ...]:
-                            out = []
-                            for row in raw.strip().splitlines():
-                                if not row.strip():
-                                    continue
-                                text_part, ids_part = row.rsplit("|", 1)
-                                fids = tuple(x.strip() for x in ids_part.split(",") if x.strip())
-                                out.append(DraftLine(text_part.strip(), fids))
-                            return tuple(out)
-
-                        revised_draft = MaterialDraft(
-                            job_id=draft["job_id"],
-                            resume=_parse_lines(res_edit),
-                            cover_letter=_parse_lines(cl_edit),
-                            pending_items=tuple(draft["pending_items"]),
-                        )
-                        new_saved = workflow.revise_material(mat_id, revised_draft)
-                        st.session_state["current_material_id"] = new_saved.material_id
-                        _flash(f"已另存为新版本 #{new_saved.material_id}，等待审核。")
-                        st.rerun()
-                    except (ValueError, WorkflowError) as err:
-                        st.error(f"保存失败：{err}")
-
-    # ==================== 页面 4：模拟面试 ====================
+    # ==================== 模拟面试 ====================
     elif page == "模拟面试":
+        _render_interview(workflow, selected_job, extra_interview_sources)
 
-
-        with st.expander("可选：手工导入面经真题块", expanded=False):
-            st.caption(
-                "每行一个字段：`Q`（题目）、`Type`（类型）、`Company`（公司）、`Source`（来源）、"
-                "`Citation`（出处说明）或 `URL`（链接）。必须写明来源，以及链接或出处说明之一。"
-            )
-            sample_q = (
-                "Q: How do you validate a weekly SQL dashboard?\n"
-                "Type: technical\n"
-                "Company: Example Retail Analytics\n"
-                "Source: Candidate report\n"
-                "Citation: Interview notes, 2026-11"
-            )
-            manual_raw = st.text_area("面经录入块", value=sample_q, height=130)
-            if st.button("导入这组面经到题库"):
-                try:
-                    from career_agent.interview import ManualImportSource
-
-                    src = ManualImportSource.from_text(manual_raw)
-                    extra_interview_sources.append(src)
-                    st.session_state["interview_source_version"] = (
-                        st.session_state.get("interview_source_version", 0) + 1
-                    )
-                    # 重建 workflow 以挂载新题库
-                    for k in list(st.session_state.keys()):
-                        if k.startswith("workflow::"):
-                            del st.session_state[k]
-                    _flash("已导入面经题库！点击下方【重新开始新一轮面试】即可抽取。")
-                    st.rerun()
-                except Exception as err:
-                    st.error(f"导入失败：{err}")
-
-        if "interview_chat_log" not in st.session_state:
-            st.session_state["interview_chat_log"] = {}
-
-        current_job_id = selected_job.job_id if selected_job else "__none__"
-        chat_history: list = st.session_state["interview_chat_log"].setdefault(current_job_id, [])
-
-        c_start, c_restart, _ = st.columns([1.8, 1.8, 2.4])
-        if c_start.button("开始 / 获取当前面试题", type="primary", use_container_width=True):
-            try:
-                workflow.start_interview(restart=False)
-                st.rerun()
-            except WorkflowError as err:
-                st.error(str(err))
-        if c_restart.button("重新开始新一轮面试", use_container_width=True):
-            try:
-                workflow.start_interview(restart=True)
-                st.session_state["interview_chat_log"][current_job_id] = []
-                st.rerun()
-            except WorkflowError as err:
-                st.error(str(err))
-
-        if chat_history:
-            st.markdown("#### 本轮面试对话记录")
-            for idx, turn in enumerate(chat_history, start=1):
-                src_label = (
-                    "🏢 公司真实面经"
-                    if turn.prompt.source_kind is QuestionSource.COMPANY
-                    else "💡 通用/追问练习题"
-                )
-                with st.container(border=True):
-                    st.markdown(f"**第 {idx} 轮提问 ({src_label})：** {turn.prompt.question}")
-                    if turn.prompt.source_url:
-                        st.caption(f"题目来源链接：{turn.prompt.source_url}")
-                    st.markdown(f"**你的回答：** {turn.answer}")
-                    st.success(f"**面试官反馈：**\n\n{turn.assessment.feedback}")
-                    if turn.assessment.reference_answer:
-                        st.info(f"**参考回答：** {turn.assessment.reference_answer}")
-
-        prompt = workflow.pending_interview_question
-        if prompt:
-            source_badge = (
-                "🏢 公司真实面经" if prompt.source_kind is QuestionSource.COMPANY else "💡 通用/追问练习题"
-            )
-            st.markdown(f"### 当前待回答问题 ({source_badge})")
-            st.warning(prompt.question)
-            if prompt.source_url:
-                st.caption(f"题目来源链接：{prompt.source_url}")
-
-            with st.form("interview_answer_form"):
-                ans = st.text_area("输入你的回答（建议使用 STAR 法则说明具体做法与验证步骤）", height=120)
-                if st.form_submit_button("提交回答并获取反馈", type="primary"):
-                    try:
-                        turn = workflow.answer_interview(ans)
-                        chat_history.append(turn)
-                        st.rerun()
-                    except WorkflowError as err:
-                        st.error(str(err))
-        else:
-            if chat_history:
-                st.success("🎉 本轮模拟面试已完成！如需继续练习，可点击上方【重新开始新一轮面试】。")
-            else:
-                st.info("当前没有待回答的题目，点击上方【开始 / 获取当前面试题】开始练习。")
-
-        saved_reports = workflow.history().get("interview_reports", [])
-        if saved_reports:
-            st.markdown(
-                '<div class="section-label">INTERVIEW REPORTS / 历史评估</div>',
-                unsafe_allow_html=True,
-            )
-            report_options = {
-                f"#{rep.get('report_id', '-')} · {rep.get('job_title', 'Interview')} · "
-                f"{rep.get('company', '')}": rep
-                for rep in reversed(saved_reports)
-            }
-            chosen_report_label = st.selectbox(
-                "选择评估报告",
-                list(report_options.keys()),
-                key="interview_report_selector",
-            )
-            rep = report_options[chosen_report_label]
-            overall_score = int(rep.get("overall_score", 0) or 0)
-
-            r1, r2 = st.columns([1, 2.2], gap="large")
-            with r1:
-                st.markdown(
-                    '<div class="report-score">'
-                    f'<div class="number">{overall_score}/100</div>'
-                    '<div class="label">本轮面试总分</div>'
-                    '</div>',
-                    unsafe_allow_html=True,
-                )
-                st.caption(
-                    f"{rep.get('job_title', 'Role')} · {rep.get('company', '')}"
-                )
-                dimensions = rep.get("by_dimension", {}) or {}
-                if dimensions:
-                    for dim, score in dimensions.items():
-                        st.progress(
-                            max(0.0, min(1.0, float(score) / 100)),
-                            text=f"{_label(dim, DIMENSION_LABELS)}  {score}/100",
-                        )
-
-            with r2:
-                insight_cols = st.columns(3)
-                report_sections = [
-                    ("做得好的地方", rep.get("strengths", [])),
-                    ("优先改进", rep.get("priorities", [])),
-                    ("下一步练习", rep.get("next_steps", [])),
-                ]
-                for col, (heading, items) in zip(insight_cols, report_sections):
-                    with col:
-                        safe_items = items or ["暂无"]
-                        item_html = "".join(
-                            f"<li>{html.escape(str(item))}</li>" for item in safe_items
-                        )
-                        st.markdown(
-                            f'<div class="report-list"><b>{heading}</b>'
-                            f'<ul>{item_html}</ul></div>',
-                            unsafe_allow_html=True,
-                        )
-
-            questions = rep.get("questions", []) or []
-            if questions:
-                with st.expander(f"逐题结果（共 {len(questions)} 题）"):
-                    for idx, q in enumerate(questions, 1):
-                        q_score = q.get("score", 0)
-                        st.markdown(
-                            f"**{idx}. {q.get('question', 'Question')}**  "
-                            f"`{q_score}/4` · {_label(q.get('dimension', 'general'), DIMENSION_LABELS)}"
-                        )
-                        st.caption(f"题目来源：{q.get('source', '未知')}")
-                        if q.get("top_gap"):
-                            st.write(f"改进重点：{q['top_gap']}")
-                        if idx != len(questions):
-                            st.divider()
-
-    # ==================== 页面 5：投递追踪与到期提醒 ====================
+    # ==================== 投递追踪 ====================
     elif page == "投递追踪":
-
         history_data = workflow.history()
         apps = history_data["applications"]
         materials_list = history_data["materials"]
+        reports = history_data.get("interview_reports", [])
         today = date.today()
+        titles = _job_titles(history_data, st.session_state.get("last_matches", ()))
+        if selected_job:
+            titles[selected_job.job_id] = f"{selected_job.title} · {selected_job.company}"
 
-        due_apps = []
-        for app in apps:
-            if app["follow_up_on"] and app["status"] in (ApplicationStatus.PLANNED, ApplicationStatus.APPLIED):
-                if date.fromisoformat(app["follow_up_on"]) <= today:
-                    due_apps.append(app)
+        counts = st.columns(len(KANBAN_COLUMNS))
+        for col, (heading, statuses) in zip(counts, KANBAN_COLUMNS):
+            col.metric(heading, sum(str(a["status"]) in statuses for a in apps))
 
-        st.markdown('<div class="section-label">APPLICATION ANALYTICS / 投递概况</div>', unsafe_allow_html=True)
-        s1, s2, s3, s4 = st.columns(4)
-        s1.metric("全部", len(apps))
-        s2.metric("计划投递", sum(str(a["status"]).lower() == "planned" for a in apps))
-        s3.metric("已投递", sum(str(a["status"]).lower() == "applied" for a in apps))
-        s4.metric("待跟进", len(due_apps))
+        if selected_job and not any(a["job_id"] == selected_job.job_id for a in apps):
+            with st.container(border=True):
+                st.markdown(f"**登记当前岗位：{html.escape(selected_job.title)} · {html.escape(selected_job.company)}**")
+                st.caption(f"会自动关联这个岗位最近确认的简历版本。标记「已投递」时，默认 {FOLLOW_UP_DAYS} 天后提醒你跟进。")
+                r1, r2, _ = st.columns([1.3, 1.3, 2])
+                if r1.button("✅ 我已投递", type="primary", use_container_width=True, key="track_applied"):
+                    _record_application(workflow, ApplicationStatus.APPLIED)
+                if r2.button("📌 加入计划投递", use_container_width=True, key="track_planned"):
+                    _record_application(workflow, ApplicationStatus.PLANNED)
 
+        def _is_due(a: dict) -> bool:
+            return bool(a.get("follow_up_on")) and str(a["status"]) in ("planned", "applied") \
+                and date.fromisoformat(a["follow_up_on"]) <= today
+
+        due_apps = [a for a in apps if _is_due(a)]
         if due_apps:
-            st.error(
-                "⏰ **到期跟进提醒**：以下岗位已到达或超过设定跟进日期，请及时处理：\n"
-                + "\n".join(
-                    f"- 岗位 `{a['job_id']}`（当前状态：{_label(a['status'], STATUS_LABELS)}，计划跟进日：{a['follow_up_on']}）"
-                    for a in due_apps
-                )
-            )
-            with st.expander("✉️ 为到期岗位生成跟进邮件草稿"):
-                for app in due_apps:
-                    st.markdown(f"**针对岗位 `{app['job_id']}` 的跟进邮件：**")
-                    email_draft = _generate_followup_email(
-                        app["job_id"], app["status"], app["follow_up_on"], materials_list
-                    )
-                    st.text_area(
-                        f"邮件草稿 ({app['job_id']})",
-                        value=email_draft,
-                        height=210,
-                        key=f"email_draft_{app['job_id']}",
-                    )
+            st.warning("⏰ 该跟进了：" + "、".join(titles.get(a["job_id"], a["job_id"]) for a in due_apps)
+                       + "。可以在下面的卡片里生成跟进邮件，或者改跟进日期。")
 
-        with st.container(border=True):
-            st.markdown("#### 更新当前锁定岗位的投递进度")
-            if selected_job:
-                st.write(f"目标岗位：**{selected_job.title}** @ **{selected_job.company}** (`{selected_job.job_id}`)")
-                with st.form("track_form"):
-                    c1, c2, c3 = st.columns([2, 2, 1.3])
-                    current_record = next(
-                        (a for a in apps if a["job_id"] == selected_job.job_id), None
-                    )
-                    status_values = [item.value for item in ApplicationStatus]
-                    current_status = current_record["status"] if current_record else "planned"
-                    status_choice = c1.selectbox(
-                        "投递状态", status_values, format_func=lambda v: _label(v, STATUS_LABELS),
-                        index=status_values.index(current_status)
-                        if current_status in status_values else 0,
-                    )
-                    saved_followup = current_record.get("follow_up_on") if current_record else None
-                    use_followup = c2.checkbox(
-                        "设置下次跟进提醒日期", value=bool(saved_followup)
-                    )
-                    followup_date = c2.date_input(
-                        "跟进日期",
-                        value=date.fromisoformat(saved_followup) if saved_followup else today,
-                    )
-                    st.write("")
-                    if c3.form_submit_button("保存记录", type="primary", use_container_width=True):
-                        try:
-                            rec = workflow.track_application(
-                                ApplicationStatus(status_choice),
-                                followup_date if use_followup else None,
-                            )
-                            _flash(f"已将 {rec.job_id} 的状态更新为「{_label(rec.status, STATUS_LABELS)}」。")
-                            st.rerun()
-                        except WorkflowError as err:
-                            st.error(str(err))
-            else:
-                st.warning("请先在「岗位发现」选择一个岗位，才能更新其投递状态。")
-
-        st.markdown('<div class="section-label">APPLICATION RECORDS / 全部投递记录</div>', unsafe_allow_html=True)
-        if apps:
-            status_filter = st.selectbox(
-                "筛选投递状态",
-                [ALL_STATUSES] + sorted({str(a["status"]) for a in apps}),
-                format_func=lambda v: "全部状态" if v == ALL_STATUSES else _label(v, STATUS_LABELS),
-                key="application_status_filter",
-            )
-            visible_apps = [
-                a for a in apps
-                if status_filter == ALL_STATUSES or str(a["status"]) == status_filter
-            ]
-            st.dataframe(
-                _application_rows(visible_apps),
-                use_container_width=True,
-                hide_index=True,
-            )
-            import csv
-            import io
-            export_buffer = io.StringIO()
-            export_rows = _application_rows(visible_apps)
-            columns = ["岗位编号", "状态", "跟进日期"]
-            writer = csv.DictWriter(export_buffer, fieldnames=columns)
-            writer.writeheader()
-            writer.writerows(export_rows)
-            st.download_button(
-                "导出投递记录 CSV",
-                data=export_buffer.getvalue().encode("utf-8-sig"),
-                file_name="career_applications.csv",
-                mime="text/csv",
-            )
-
-            with st.expander("快捷更新已有追踪记录的状态"):
-                app_map = {a["job_id"]: a for a in apps}
-                chosen_job_id = st.selectbox("选择要修改的岗位", list(app_map.keys()))
-                target_app = app_map[chosen_job_id]
-                status_values = [s.value for s in ApplicationStatus]
-                cur_status_idx = status_values.index(target_app["status"]) if target_app["status"] in status_values else 0
-
-                with st.form("quick_update_app_form"):
-                    qc1, qc2, qc3 = st.columns([2, 2, 1.3])
-                    new_st = qc1.selectbox(
-                        "新状态", status_values, index=cur_status_idx,
-                        format_func=lambda v: _label(v, STATUS_LABELS),
-                    )
-                    keep_date = qc2.checkbox(
-                        "设置跟进日期",
-                        value=bool(target_app["follow_up_on"]),
-                    )
-                    default_dt = (
-                        date.fromisoformat(target_app["follow_up_on"])
-                        if target_app["follow_up_on"]
-                        else today
-                    )
-                    new_dt = qc2.date_input("跟进日期", value=default_dt)
-                    if qc3.form_submit_button("更新状态", use_container_width=True):
-                        try:
-                            conn = _get_connection()
-                            hist = SQLiteHistory(conn)
-                            hist.save_application(
-                                ApplicationRecord(
-                                    candidate_id=profile.candidate_id,
-                                    job_id=chosen_job_id,
-                                    status=ApplicationStatus(new_st),
-                                    follow_up_on=new_dt if keep_date else None,
-                                )
-                            )
-                            _flash(f"已将 {chosen_job_id} 的状态更新为「{_label(new_st, STATUS_LABELS)}」。")
-                            st.rerun()
-                        except Exception as err:
-                            st.error(f"更新失败：{err}")
+        if not apps:
+            st.info("还没有投递记录。练完面试后点「我已投递」或「加入计划投递」，这里就会出现投递卡片。")
         else:
-            st.info("暂无投递记录。")
+            st.markdown('<div class="section-label">APPLICATIONS / 我的投递</div>', unsafe_allow_html=True)
+            ordered = sorted(apps, key=lambda a: (not _is_due(a), STATUS_ORDER.get(str(a["status"]), 9)))
+            for app in ordered:
+                _render_application_card(
+                    workflow, app, titles.get(app["job_id"], app["job_id"]), materials_list, reports, today,
+                )
+            with st.expander("表格视图与导出"):
+                rows = []
+                for a in apps:
+                    applied_on = next((e["on"] for e in a.get("events", []) if e["status"] == "applied"), "")
+                    versions = [m["material_id"] for m in materials_list if m["job"]["job_id"] == a["job_id"]]
+                    version = f"第 {versions.index(a['material_id']) + 1} 版" if a.get("material_id") in versions else "—"
+                    rows.append({
+                        "岗位": titles.get(a["job_id"], a["job_id"]), "状态": _label(a["status"], STATUS_LABELS),
+                        "投递日期": applied_on or "—", "简历版本": version, "跟进日期": a.get("follow_up_on") or "—",
+                    })
+                st.dataframe(rows, use_container_width=True, hide_index=True)
+                import csv
+                import io
+                buffer = io.StringIO()
+                writer = csv.DictWriter(buffer, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+                st.download_button("导出投递记录 CSV", data=buffer.getvalue().encode("utf-8-sig"),
+                                   file_name="career_applications.csv", mime="text/csv")
 
 
 if __name__ == "__main__":

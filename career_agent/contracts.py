@@ -94,6 +94,8 @@ class InterviewPrompt:
     question: str
     source_kind: QuestionSource
     source_url: str | None = None
+    # Where the question comes from, for display, e.g. "Example forum (SYNTHETIC), manually imported".
+    source_label: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +129,8 @@ class ApplicationRecord:
     job_id: str
     status: ApplicationStatus
     follow_up_on: date | None = None
+    # The saved material (resume version) sent with this application. None keeps the one recorded before.
+    material_id: int | None = None
 
 
 class AdapterError(Exception):

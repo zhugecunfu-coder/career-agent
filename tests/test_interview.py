@@ -50,6 +50,12 @@ class InterviewTests(unittest.TestCase):
         with self.assertRaises(ManualImportError):  # platform but no URL or citation
             ManualImportSource.from_text("Q: x\nType: technical\nSource: Somewhere")
 
+    def test_first_question_carries_its_source_label(self):
+        workflow, _ = make_workflow([])
+        prompt = workflow.start_interview()
+        self.assertIs(prompt.source_kind, QuestionSource.COMPANY)
+        self.assertEqual(prompt.source_label, "Synthetic forum, manually imported")
+
     def test_blocked_host_is_refused(self):
         with self.assertRaises(ComplianceError):
             PublicApiSource("g", "https://www.glassdoor.com/{company}/{role}", lambda *a: [], terms_reviewed=True)
