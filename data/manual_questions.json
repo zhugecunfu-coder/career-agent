@@ -2,20 +2,99 @@
   "defaults": { "collected_by": "member-D", "collected_at": "2026-12-07" },
   "questions": [
     {
-      "text": "How would you validate a SQL query behind a weekly dashboard?",
+      "text": "Explain scaled dot-product attention and why the 1/sqrt(d_k) scaling factor matters.",
       "dimension": "technical",
-      "company": "Example Retail Analytics",
-      "role": "Junior Data Analyst",
-      "platform": "Example forum (SYNTHETIC)",
-      "url": "https://example.com/synthetic/q1",
-      "reference_points": ["Reconcile totals with the source table", "Test join and date boundaries"]
+      "role": "AI Engineer",
+      "platform": "GitHub (ai-engineering-interview-questions-company-wise)",
+      "url": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise#llm-internals-and-architecture",
+      "reference_points": [
+        "Explain Q, K, and V dot-product computation",
+        "Prevent large dot products from pushing softmax into regions with vanishing gradients as d_k grows"
+      ]
     },
     {
-      "text": "Tell me about a time you worked with messy data.",
-      "dimension": "behavioral",
-      "role": "Data Analyst",
-      "platform": "Candidate report (SYNTHETIC)",
-      "citation": "Course interview notes, own interview"
+      "text": "What is the KV cache, and what are its memory implications at scale? Derive the formula.",
+      "dimension": "technical",
+      "company": "OpenAI, xAI, Mistral AI, Amazon, Apple, NVIDIA, Together AI, Character.AI",
+      "role": "AI Engineer / LLM Inference Engineer",
+      "platform": "GitHub (ai-engineering-interview-questions-company-wise)",
+      "url": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise#llm-internals-and-architecture",
+      "reference_points": [
+        "Avoid recomputing past token Key and Value projections during autoregressive decoding",
+        "Derive memory formula: 2 * num_layers * num_kv_heads * head_dim * seq_len * batch_size * bytes_per_element"
+      ]
+    },
+    {
+      "text": "What are Multi-Query Attention (MQA) and Grouped-Query Attention (GQA), and what do they trade away?",
+      "dimension": "technical",
+      "company": "Meta, Mistral AI",
+      "role": "AI Engineer / LLM Engineer",
+      "platform": "GitHub (ai-engineering-interview-questions-company-wise)",
+      "url": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise#llm-internals-and-architecture",
+      "reference_points": [
+        "Share Key and Value heads across query heads to reduce KV cache size and memory bandwidth overhead",
+        "Trade off slight model capacity and representation expressiveness for higher inference throughput"
+      ]
+    },
+    {
+      "text": "What is Multi-head Latent Attention (MLA) and why did DeepSeek introduce it?",
+      "dimension": "technical",
+      "company": "DeepSeek, Moonshot AI",
+      "role": "AI Engineer / Research Engineer",
+      "platform": "GitHub (ai-engineering-interview-questions-company-wise)",
+      "url": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise#llm-internals-and-architecture",
+      "reference_points": [
+        "Compress Keys and Values jointly into a low-rank latent vector to shrink KV cache footprint",
+        "Maintain or exceed standard MHA quality while enabling long-context inference efficiency"
+      ]
+    },
+    {
+      "text": "Explain FlashAttention. It does not reduce FLOPs, so why is it faster?",
+      "dimension": "technical",
+      "company": "Together AI",
+      "role": "AI Engineer / LLM Inference and Performance Engineer",
+      "platform": "GitHub (ai-engineering-interview-questions-company-wise)",
+      "url": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise#llm-internals-and-architecture",
+      "reference_points": [
+        "Attention is memory-bandwidth (HBM IO) bound rather than compute bound",
+        "Use tiling and online softmax to keep intermediate attention matrices in fast on-chip SRAM"
+      ]
+    },
+    {
+      "text": "How does Byte Pair Encoding work, and what are its failure modes (numbers, code, non-Latin scripts)?",
+      "dimension": "technical",
+      "company": "Alibaba, Sarvam AI, Hugging Face",
+      "role": "AI Engineer / NLP Engineer",
+      "platform": "GitHub (ai-engineering-interview-questions-company-wise)",
+      "url": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise#llm-internals-and-architecture",
+      "reference_points": [
+        "Iteratively merge the most frequent adjacent byte or character pairs up to vocabulary size",
+        "Explain inconsistent digit splitting, whitespace/indentation fragmentation in code, and high token fertility in non-Latin scripts"
+      ]
+    },
+    {
+      "text": "Explain RoPE and how position interpolation / YaRN extend context beyond the trained length.",
+      "dimension": "technical",
+      "company": "Meta, Moonshot AI, Alibaba",
+      "role": "AI Engineer / LLM Engineer",
+      "platform": "GitHub (ai-engineering-interview-questions-company-wise)",
+      "url": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise#llm-internals-and-architecture",
+      "reference_points": [
+        "Encode relative positions via 2D rotation matrices applied to Q and K pairs",
+        "Downscale position indices (Position Interpolation) or apply NTK-aware frequency scaling with attention temperature adjustment (YaRN)"
+      ]
+    },
+    {
+      "text": "What is a mixture-of-experts architecture and how does it scale capacity without scaling FLOPs?",
+      "dimension": "technical",
+      "company": "Mistral AI, Cohere, DeepSeek, Moonshot AI, Zhipu AI, Alibaba",
+      "role": "AI Engineer / Research Engineer",
+      "platform": "GitHub (ai-engineering-interview-questions-company-wise)",
+      "url": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise#llm-internals-and-architecture",
+      "reference_points": [
+        "Replace dense FFN layers with multiple expert networks and a learned router",
+        "Activate only top-k experts per token so total parameter count grows while per-token FLOPs remain constant"
+      ]
     }
   ]
 }
