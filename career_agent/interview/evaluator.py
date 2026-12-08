@@ -1,9 +1,11 @@
 """Answer evaluation. Deterministic and rule based; replaceable by an LLM-backed analyzer."""
 
+from email.mime import text
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
+from weakref import ref
 
 from ..contracts import CandidateFact, Job
 from .models import Dimension, QuestionRecord
@@ -99,6 +101,10 @@ class RuleBasedEvaluator:
                 ("Read the reference answer, then try again in your own words.",), order, declined,
             )
         present = self._detect(text, technical)
+        if technical and "specifics" not in present and record.reference_points:
+            ref = _tokens(" ".join(record.reference_points))
+            if len(_tokens(text) & ref) >= 3:
+                present.add("specifics")
         missing = tuple(a for a in order if a not in present)
         strengths = [COPY[a][0] for a in order if a in present]
         suggestions = [COPY[a][2] for a in missing[:2]]
