@@ -6,3 +6,6 @@ __pycache__/
 .career-agent-profile*.json
 .streamlit/secrets.toml
 .career-agent-llm-usage.jsonl
+
+# Runtime job-feed cache
+career_agent/data/cache/

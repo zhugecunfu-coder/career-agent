@@ -75,3 +75,107 @@ uv run --locked --offline --no-cache python -m career_agent --integration team_a
 加载自定义档案时，接入模块需提供 B 的 `matcher`。C 的 `materials` 和 D 的 `interviews` 可陆续加入，启动时会显示当前使用的适配器。E 直接调用 `CareerWorkflow`。数据文件可放在仓库外，通过 `--profile` 或 `--db` 指定绝对路径。
 
 真实岗位、材料和面试适配器由各组员交付。拿到这些实现后，再用真实输入走完整流程并进行独立验收。
+
+## B module: Singapore job search and matching
+
+B is implemented in the root-level `team_job_search.py` and exports the adapter
+instance `matcher`, matching `career_agent.contracts.JobMatcher.search(profile)`.
+It uses a deterministic **synthetic Singapore fixture** by default; these sample
+companies, roles and `example.com` links are not real vacancies.
+
+```powershell
+uv run --locked --offline --no-cache python -m career_agent --integration team_job_search --profile path/to/profile.json
+```
+
+The matcher returns the shared `tuple[JobMatch, ...]` contract. Its explainable
+heuristic score (role-title match 40%, confirmed skill evidence 35%, location
+15%, experience/seniority 10%) is included in `match_reasons` because the shared
+`JobMatch` type has no numeric score field. Unrelated title families are excluded;
+senior roles are excluded when the target is junior/graduate. It is a ranking aid, not a probability of being hired.
+Unknown salary and visa sponsorship remain in `unknown_fields`; if a minimum
+salary or sponsorship need cannot be verified, that uncertainty is also stated
+in `gaps`. Only explicitly stated monthly SGD salary or explicit sponsorship
+statements are used as known values.
+
+### Switching data sources
+
+- Default: `CAREER_JOB_SOURCE=careersgov`. Careers@Gov GitHub JSON is tried first;
+  the bundled synthetic fixture is used only if the live feed fails or returns no
+  usable jobs.
+- `CAREER_JOB_SOURCE=mock`: use only the bundled synthetic fixture.
+- `CAREER_JOB_SOURCE=json` plus `CAREER_JOB_JSON=path/to/jobs.json`: use a local
+  normalized JSON export.
+- `CAREER_JOB_SOURCE=greenhouse` plus `GREENHOUSE_BOARD_TOKENS=...`: use configured
+  Greenhouse public job-board endpoints.
+- `CAREER_JOB_SOURCE=lever` plus `LEVER_SITE_NAMES=...`: use configured Lever
+  public postings endpoints.
+
+The Careers@Gov adapter reads the processed JSON export maintained at
+`opengovsg/careersgovsg-jobs-data` (`data/job-listings.json`). The export schema
+is mapped into the shared `Job` contract; source-specific metadata such as agency,
+employment type, experience, field and closing date is retained in the description.
+Salary and visa sponsorship are not inferred when the feed does not publish them.
+Blank locations are explicitly labelled as unspecified.
+
+A local cache is refreshed when older than 6 hours by default. Set
+`CAREERSGOV_CACHE_TTL_SECONDS` to change the refresh interval. If refresh fails,
+a valid stale cache is tried before falling back to the synthetic fixture. The
+source order is: fresh/live Careers@Gov data -> stale cached Careers@Gov data ->
+synthetic backup. The cache is stored under `career_agent/data/cache/` and is
+ignored by Git.
+
+**Data-use notice:** the GitHub repository describes its export as unofficial,
+not endorsed by PSD, potentially stale, and governed by the Careers@Gov Terms of
+Use. Treat `https://jobs.careers.gov.sg/` as the source of truth. This adapter
+reads the repository's published processed export; it does not scrape the portal
+or call its confidential source endpoints. Review the portal Terms of Use and
+repository licence before redistribution or production use. Results retain a
+Careers@Gov application URL where its platform-specific URL can be constructed.
+
+Run tests with `python -m pytest -q`.
+
+## B 模块第二轮匹配优化
+
+本版本已完成前三项优化：
+
+1. **薪资资格分类**：明确标记“符合 / 未知”；已知低于用户最低月薪的岗位会被排除，未知薪资保留并要求人工确认。薪资资格不混入岗位适配分数。
+2. **技能同义词归一化**：将 CV 与 JD 的常见表达映射到标准技能（例如 `cleaned survey data` -> `data cleaning`），但只有用户已确认的事实才会计入匹配。
+3. **可解释评分**：分数拆分为职位 40 分、技能 35 分、地点 15 分、经验/级别 10 分；排除标题明显不相关的岗位，并在目标为初级时排除高级岗位。展示 JD 技能覆盖数、匹配技能、事实 ID 证据、技能差距及薪资/签证未知状态。
+
+运行测试：
+
+```bash
+python -m pytest -q
+```
+
+### Matching fix round 2
+Data Analyst targets use explicit title-family rules; unrelated roles are not used to fill results. Junior/graduate/entry targets exclude recognized minimum experience above two years (a target-level policy, not a verified candidate experience calculation). Other roles use conservative full core-token matching. Required/optional skills use clause-level heuristics and 2:1 weighting. Citizenship/work authorization requirements are flagged for manual confirmation because the shared profile does not contain those fields. Search displays summaries; select displays the full description. Careers@Gov HTML is normalized to plain text. Synthetic fallback remains source-failure/empty-feed only and is explicitly labelled; a successful feed with no suitable matches returns no results. No shared contract changes. Rules are heuristic and not a comprehensive occupation taxonomy or eligibility parser. Existing cache and deduplication behavior is retained.
+
+## Round 3: personalized ranking
+
+No new recruitment sources. The default `classic` policy preserves Round 2 scores.
+In the interactive CLI, enter `ranking` to inspect settings, or `ranking salary`,
+`ranking location`, `ranking balanced`, `ranking skills`, `ranking role`,
+`ranking experience`, `ranking classic`, or `ranking custom`. Custom weights are
+five nonnegative integers summing to 100 in role, skills, salary, location,
+experience order. Enter an optional preferred area and target monthly SGD salary.
+Settings apply to subsequent searches in the current process only.
+The minimum salary, base location, role family, junior experience and explicit
+visa incompatibility gates remain unchanged. Salary uses the explicit monthly
+SGD lower bound; unknown salary earns no salary points and remains flagged unknown.
+Default salary target is 1.5 times the profile minimum; if neither is provided,
+salary points are zero. Preferred area is a literal location-field match; other
+eligible locations receive half location points. No geocoding or commute estimates.
+Search diagnostics report source and mutually exclusive first rejection counts,
+normalized fetched count, eligible count and returned count. Counts are after
+source normalization, not raw remote JSON counts. Synthetic fallback is retained.
+Restoring a synthetic selection in Careers@Gov mode is suppressed without deleting
+history. Shared contracts remain unchanged; the CLI and workflow use optional
+adapter capabilities. Live endpoint availability has not been revalidated.
+
+### Round 3.1: uncertainty-aware ranking
+
+No new job sources or shared contract changes. Existing raw component scores remain for compatibility. The additional known-information fit is confirmed points divided by known weights; coverage is known weights out of 100 (not a statistical confidence probability). Personalized sorting uses confirmed points plus half the unknown weight as an explicitly neutral estimate; classic sorting is unchanged. Missing highest-weight factors are flagged. A generic Singapore location does not establish a preferred district. Unknown salary remains unknown. `ranking custom` accepts five integers or a blank line for guided input; invalid weights are rejected before further prompts. Settings remain session-local. Work arrangement, contract type and persistent preferences are not implemented in this release.
+
+### Round 3.2
+Missing base locations are retained for verification, not fabricated as Singapore. Explicit nonmatching location text is still excluded; diagnostics include up to ten distinct rejected location samples, unknown locations retained before other filters, and unknown locations among eligible results. Location uncertainty is excluded from confirmed coverage. Target salary must be at least the profile minimum; invalid CLI changes preserve the previous policy. Existing source and shared contracts are unchanged. Unrecognized nonempty location strings still require review; no geographic lookup is performed.

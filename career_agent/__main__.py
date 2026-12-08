@@ -51,14 +51,50 @@ def _demo(workflow: CareerWorkflow) -> None:
     })
 
 
+def _ranking(matcher, argument, minimum=None):
+    from career_agent.matching_policy import MatchingPolicy, PRESETS
+    if not callable(getattr(matcher, "configure_ranking", None)):
+        print("This adapter does not support ranking preferences.")
+        return
+    if not argument:
+        print(f"Current ranking: {matcher.policy}")
+        print("ranking <classic|balanced|salary|location|skills|role|experience|custom>")
+        return
+    try:
+        mode = argument.strip().lower()
+        if mode == "custom":
+            raw = input("Weights (role skills salary location experience; sum 100; blank for guided input): ").strip()
+            if raw:
+                weights = tuple(int(x) for x in raw.split())
+            else:
+                weights = tuple(int(input(f"{name} weight (0-100): ")) for name in ("Role", "Skills", "Salary", "Location", "Experience"))
+            MatchingPolicy(mode, weights)  # validate before asking for more details
+        elif mode in PRESETS:
+            weights = PRESETS[mode]
+        else:
+            raise ValueError("Unknown ranking mode.")
+        area = input("Preferred area (optional, e.g. Jurong East): ").strip()
+        target = input("Target monthly SGD salary (optional): ").strip()
+        policy = MatchingPolicy(mode, weights, area, int(target) if target else None)
+        policy.validate_minimum(minimum)
+        matcher.configure_ranking(policy)
+        print(f"Ranking updated: {matcher.policy}. Run search again.")
+    except ValueError as error:
+        print(error)
+
+
 def _print_matches(workflow: CareerWorkflow) -> None:
     matches = workflow.search()
+    diagnostics = getattr(workflow._matcher, "diagnostics", None)
+    if diagnostics:
+        print("Search diagnostics:", diagnostics)
     if not matches:
-        print("No matching jobs.")
+        print("No suitable jobs found in the available source. No unrelated jobs were added.")
     for match in matches:
         job = match.job
         print(f"\n{job.job_id} | {job.title} at {job.company} | {job.location}")
-        print(job.description)
+        if job.job_id.startswith("mock-"):
+            print("Source type: SYNTHETIC — not a live vacancy")
         print(f"Source: {job.source_url}")
         print(f"Matches: {', '.join(match.match_reasons)}")
         print(f"Gaps: {', '.join(match.gaps) or 'None recorded'}")
@@ -212,6 +248,8 @@ def _interactive(workflow: CareerWorkflow, profile: ConfirmedProfile, *, show_de
     if selected is not None:
         print(f"Restored {selected.title} at {selected.company} ({selected.job_id}).")
     print(COMMANDS)
+    if callable(getattr(workflow._matcher, "configure_ranking", None)):
+        print("Optional: ranking (show settings), ranking <mode> (change weights).")
     while True:
         try:
             parts = input("\ncareer-agent> ").strip().split(maxsplit=1)
@@ -220,6 +258,8 @@ def _interactive(workflow: CareerWorkflow, profile: ConfirmedProfile, *, show_de
             command = parts[0].lower()
             argument = parts[1] if len(parts) == 2 else ""
             match command:
+                case "ranking":
+                    _ranking(workflow._matcher, argument, salary)
                 case "search" if not argument:
                     _print_matches(workflow)
                 case "select":
@@ -228,6 +268,8 @@ def _interactive(workflow: CareerWorkflow, profile: ConfirmedProfile, *, show_de
                     print(f"Selected {job.title} at {job.company} ({job.job_id}).")
                     if previous_question is not None and workflow.pending_interview_question is None:
                         print("The previous interview has ended. Use interview to start a new round.")
+                    print(job.description)
+                    print(f"Source: {job.source_url}")
                 case "materials" if not argument:
                     material = workflow.generate_materials()
                     _print_json(asdict(material))
