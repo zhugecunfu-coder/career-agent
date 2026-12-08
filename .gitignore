@@ -9,3 +9,4 @@ __pycache__/
 
 # Runtime job-feed cache
 career_agent/data/cache/
+.career-agent-candidate-id

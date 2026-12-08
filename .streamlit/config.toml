@@ -1,8 +1,8 @@
 # Web UI theme. Streamlit reads this when started from the repository root.
 [theme]
-# The mint green used across the page, instead of Streamlit's default red,
+# The blue-grey accent used across the page, instead of Streamlit's default red,
 # for the selected page, the current step and other highlights.
-primaryColor = "#1fcf8c"
+primaryColor = "#789bb8"
 
 [client]
 # Show only what a job seeker needs: no Deploy button or developer menu items.

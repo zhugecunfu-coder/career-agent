@@ -5,6 +5,7 @@ import json
 import re
 import sqlite3
 import sys
+import uuid
 from dataclasses import asdict
 from datetime import date, timedelta
 from pathlib import Path
@@ -32,8 +33,10 @@ from career_agent.profile_intake import ResumeReadError, extract_facts, read_res
 from career_agent.storage import SQLiteHistory
 from career_agent.workflow import CareerWorkflow, ProgressStep, StepState, WorkflowError
 
-DB_PATH = ".career-agent.sqlite3"
-PROFILE_CACHE_PATH = Path(".career-agent-profile.json")
+DB_PATH = str(ROOT_DIR / ".career-agent.sqlite3")
+PROFILE_CACHE_PATH = ROOT_DIR / ".career-agent-profile.json"
+LOCAL_CANDIDATE_ID_PATH = ROOT_DIR / ".career-agent-candidate-id"  # add this file to .gitignore
+MAX_RESUME_UPLOAD_BYTES = 10 * 1024 * 1024
 
 # 界面显示用的中文名。数据库、命令行和测试仍使用英文原值。
 REVIEW_LABELS = {"pending_review": "待审核", "approved": "已通过", "changes_requested": "需修改"}
@@ -47,7 +50,12 @@ DIMENSION_LABELS = {
 }
 
 
-UNKNOWN_FIELD_LABELS = {"monthly_salary_sgd": "月薪", "visa_sponsorship": "签证担保"}
+# 岗位模块标出的待核实项：有的是招聘信息没写，有的是岗位有要求但档案里没确认。
+UNKNOWN_FIELD_LABELS = {
+    "monthly_salary_sgd": "月薪", "visa_sponsorship": "签证担保", "location": "工作地点",
+    "preferred_area": "具体工作区域", "citizenship_eligibility": "公民身份要求",
+    "work_authorization": "工作许可要求",
+}
 
 
 def _chip_row(title: str, items, kind: str) -> str:
@@ -55,8 +63,70 @@ def _chip_row(title: str, items, kind: str) -> str:
     return f'<div class="chip-row"><span class="chip-title">{title}</span>{chips}</div>'
 
 
+# 岗位卡片：B 的匹配理由形如「标签：内容」。下面这些放在卡片上，其余收进「评分明细」。
+# 认不出标签时（例如换了岗位模块或改了措辞）全部逐条显示，内容不会丢。
+CARD_REASON_LABELS = ("职位名称匹配", "已确认技能匹配", "地点匹配", "经验/级别匹配")
+SCORE_REASON_LABEL = "综合匹配评分"
+DESCRIPTION_PREVIEW_CHARS = 220
+
+
+def _split_reasons(reasons) -> tuple[str | None, list[str], list[str]]:
+    """把匹配理由分成 (综合评分, 卡片上显示的, 收进明细的)。"""
+    score, main, details = None, [], []
+    for reason in reasons:
+        text = str(reason)
+        label = text.split("：", 1)[0]
+        if label == SCORE_REASON_LABEL:
+            found = re.search(r"(\d+)/100", text)
+            score = f"{found.group(1)}/100" if found else None
+            if score is None:
+                details.append(text)
+        elif label in CARD_REASON_LABELS:
+            main.append(text)
+        else:
+            details.append(text)
+    if not main:  # 认不出任何标签：全部显示在卡片上
+        return score, details, []
+    return score, main, details
+
+
+def _line_list(title: str, items, kind: str) -> str:
+    """一条一行的列表，用于「你具备」「你还缺少」。"""
+    rows = "".join(f"<li>{html.escape(str(i))}</li>" for i in items)
+    return f'<div class="line-list line-{kind}"><div class="line-title">{title}</div><ul>{rows}</ul></div>'
+
+
+def _preview(text: str, limit: int = DESCRIPTION_PREVIEW_CHARS) -> str:
+    """岗位描述的开头几行，在词边界截断。"""
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0] if " " in text[:limit] else text[:limit]
+    return cut.rstrip(",.;:，。；：") + " …"
+
+
+def _is_synthetic_job(job) -> bool:
+    return job.source_url.startswith("https://example.com/") or "(synthetic)" in job.company.casefold()
+
+
 def _label(value: object, labels: dict[str, str]) -> str:
     return labels.get(str(value), str(value))
+
+
+
+def _local_candidate_id() -> str:
+    """Stable ID for this local demo installation, not multi-user authentication."""
+    try:
+        candidate_id = LOCAL_CANDIDATE_ID_PATH.read_text(encoding="utf-8").strip()
+        if candidate_id.startswith("local-") and len(candidate_id) > 12:
+            return candidate_id
+    except OSError:
+        pass
+
+    candidate_id = f"local-{uuid.uuid4().hex}"
+    LOCAL_CANDIDATE_ID_PATH.write_text(candidate_id, encoding="utf-8")
+    return candidate_id
+
 
 
 def _serialize_profile(profile: ConfirmedProfile) -> dict:
@@ -436,7 +506,7 @@ def _render_resume_review(workflow: CareerWorkflow, profile: ConfirmedProfile, j
     if draft["pending_items"]:
         with st.container(border=True):
             st.markdown("**❓ 岗位要求了、但你的经历里还没写到的**")
-            st.caption("Agent 不会替你编这些内容。如果你确实有相关经历，把它写进简历后点左侧「↻ 重新上传简历」，再重新润色。")
+            st.caption("Agent 不会替你编这些内容。如果你确实有相关经历，把它写进简历后点左侧「重新上传简历」，再重新润色。")
             for item in draft["pending_items"]:
                 st.markdown(f"- {html.escape(item)}")
 
@@ -811,8 +881,11 @@ def _move_card(workflow: CareerWorkflow, job_id: str, status: str, follow_up: st
 
 
 def _record_application(workflow: CareerWorkflow, status: ApplicationStatus) -> None:
-    """登记当前岗位的投递，自动关联这个岗位最近确认的简历版本。"""
+    """登记当前岗位的投递：优先关联已审核通过的简历版本，否则关联最近一版。"""
     job = workflow.selected_job
+    if job is None:
+        st.error("请先到「岗位发现」选择一个目标岗位。")
+        return
     materials = [m for m in workflow.history()["materials"] if m["job"]["job_id"] == job.job_id]
     approved = [m for m in materials if m["review_status"] == ReviewStatus.APPROVED.value]
     chosen = (approved or materials or [None])[-1]
@@ -927,17 +1000,14 @@ def _render_application_card(
                              height=230, key=f"email_{job_id}")
 
 
-# 新手引导第 1 页的岗位方向。大类用中文，具体岗位用英文，因为岗位描述和搜索都是英文。
+# 新手引导第 1 页的岗位方向。产品定位是「在新加坡找初级科技与数据类岗位的学生」，
+# 只列岗位数据源里有足够初级岗位的两个方向；每个选项都要在当前数据里搜得到岗位。
+# 大类用中文，具体岗位用英文，因为岗位描述和搜索都是英文。Junior 放在最前，按学生的级别筛选。
 ROLE_GROUPS = {
-    "数据分析与数据科学": ("Data Analyst", "Junior Data Analyst", "Business Intelligence Analyst",
-                    "Data Scientist", "Data Engineer"),
-    "软件开发": ("Software Engineer", "Backend Engineer", "Frontend Engineer", "Machine Learning Engineer"),
-    "产品": ("Product Manager", "Product Analyst"),
-    "商业分析与咨询": ("Business Analyst", "Operations Analyst", "Consultant"),
-    "市场": ("Marketing Analyst", "Digital Marketing Executive"),
-    "金融": ("Financial Analyst", "Risk Analyst", "Quantitative Analyst"),
+    "数据分析与数据科学": ("Junior Data Analyst", "Data Analyst", "Data Scientist", "Data Engineer"),
+    "软件开发与 IT": ("Junior Software Engineer", "Software Engineer", "Cloud Engineer", "AI Engineer"),
 }
-CITY_OPTIONS = ("Singapore", "Kuala Lumpur", "Hong Kong", "Shanghai", "Remote")
+TARGET_CITY = "Singapore"  # 岗位数据源只有新加坡的岗位
 VISA_CHOICES = {"暂不确定": None, "需要": True, "不需要": False}
 
 ONBOARDING_CSS = """
@@ -951,26 +1021,26 @@ ONBOARDING_CSS = """
   position:fixed; left:0; top:0; width:50vw; height:100vh; z-index:0;
   padding:0 6vw; box-sizing:border-box;
   background:
-    radial-gradient(circle at 8% 90%, rgba(168,246,206,.9), transparent 45%),
-    radial-gradient(circle at 95% 8%, rgba(226,250,222,.95), transparent 45%),
-    radial-gradient(circle at 92% 95%, rgba(214,250,240,.9), transparent 40%),
-    linear-gradient(135deg,#b9f6d8 0%,#d3f9dc 45%,#e4fbe0 75%,#dcfaf0 100%);
+    radial-gradient(circle at 8% 90%, rgba(184,211,233,.82), transparent 45%),
+    radial-gradient(circle at 95% 8%, rgba(224,237,248,.92), transparent 45%),
+    radial-gradient(circle at 92% 95%, rgba(218,233,245,.86), transparent 40%),
+    linear-gradient(135deg,#dceaf5 0%,#e7f0f7 45%,#eff5fa 75%,#e9f2f8 100%);
   display:flex; flex-direction:column; justify-content:center;
 }
 .onb-agent {display:flex; align-items:center; gap:12px; margin-bottom:22px;}
 .onb-avatar {width:50px; height:50px; flex:none;}
 .onb-avatar .logo {width:50px; height:50px; display:block;}
-.onb-name {font-weight:720; color:#111111; font-size:1.12rem;}
+.onb-name {font-weight:720; color:#29465e; font-size:1.12rem;}
 .onb-name .dot {display:inline-block; width:8px; height:8px; border-radius:50%;
-  background:#19d46b; margin-left:6px; vertical-align:middle;}
-.onb-role {color:#2b2b2b; font-size:.84rem;}
-.onb-left .onb-question {font-size:2.1rem; line-height:1.35; color:#111111; margin:0 0 14px; font-weight:400;}
+  background:#8fb1ca; margin-left:6px; vertical-align:middle;}
+.onb-role {color:#29465e; font-size:.84rem;}
+.onb-left .onb-question {font-size:2.1rem; line-height:1.35; color:#29465e; margin:0 0 14px; font-weight:400;}
 .onb-question b {font-weight:760;}
-.onb-left .onb-sub {color:#3d4a44; font-size:1rem; line-height:1.6; margin-bottom:26px;}
+.onb-left .onb-sub {color:#3b5064; font-size:1rem; line-height:1.6; margin-bottom:26px;}
 .onb-steps {display:flex; gap:8px; flex-wrap:wrap;}
 .onb-steps span {padding:5px 12px; border-radius:999px; font-size:.8rem;
-  background:rgba(255,255,255,.6); color:#4a5a52; border:1px solid rgba(17,17,17,.08);}
-.onb-steps span.on {background:#111111; color:#ffffff;}
+  background:rgba(255,255,255,.6); color:#52697e; border:1px solid rgba(17,17,17,.08);}
+.onb-steps span.on {background:#29465e; color:#ffffff;}
 .st-key-onb_form {
   margin-left:50vw; width:50vw; min-height:100vh; box-sizing:border-box;
   padding:56px 9vw; justify-content:center; background:#ffffff;
@@ -982,18 +1052,18 @@ ONBOARDING_CSS = """
 .st-key-onb_form label p {font-weight:680; color:#20374d;}
 /* Mint green accents on this page, matching the gradient on the left. */
 .st-key-onb_form button[data-variant="pills"][data-selected="true"] {
-  background:#e3faf0 !important; border-color:#1fcf8c !important; color:#0f3d2a !important;
+  background:#eaf2f8 !important; border-color:#789bb8 !important; color:#29465e !important;
 }
-.st-key-onb_form button[data-variant="pills"][data-selected="true"] * {color:#0f3d2a !important;}
+.st-key-onb_form button[data-variant="pills"][data-selected="true"] * {color:#29465e !important;}
 .st-key-onb_form label[data-testid="stRadioOption"][data-selected="true"] > div > div:first-child {
-  background:#1fcf8c !important; border-color:#1fcf8c !important;
+  background:#789bb8 !important; border-color:#789bb8 !important;
 }
 .st-key-onb_form [data-baseweb="input"]:focus-within,
-.st-key-onb_form [data-baseweb="select"] > div:focus-within {border-color:#1fcf8c !important;}
-.st-key-onb_next button {background:#111111 !important; border-color:#111111 !important;
+.st-key-onb_form [data-baseweb="select"] > div:focus-within {border-color:#789bb8 !important;}
+.st-key-onb_next button {background:#29465e !important; border-color:#29465e !important;
   color:#ffffff !important; border-radius:999px !important; min-height:3rem !important; font-weight:700 !important;}
 .st-key-onb_next button * {color:#ffffff !important;}
-.st-key-onb_next button:hover {background:#333333 !important; border-color:#333333 !important;}
+.st-key-onb_next button:hover {background:#36546d !important; border-color:#36546d !important;}
 .st-key-onb_next button:disabled {background:#b5b5b5 !important; border-color:#b5b5b5 !important;}
 </style>
 """
@@ -1034,11 +1104,11 @@ def _onboarding_nav(next_label: str) -> tuple[bool, bool]:
 UPLOAD_CSS = """
 <style>
 .onb-upload-icon {
-  width:132px; height:132px; border-radius:50%; background:#f3f5f4; margin:0 auto 22px;
+  width:132px; height:132px; border-radius:50%; background:#eef3f7; margin:0 auto 22px;
   display:flex; align-items:center; justify-content:center; font-size:3.4rem;
 }
 .st-key-onb_form [data-testid="stFileUploaderDropzone"] {
-  background:#f6fdf9; border:1.5px dashed #1fcf8c; border-radius:16px;
+  background:#f7fbfe; border:1.5px dashed #789bb8; border-radius:16px;
 }
 .st-key-onb_form .onb-hint {text-align:center; color:#333; font-size:.88rem; margin:4px 0 10px;}
 </style>
@@ -1086,6 +1156,9 @@ def _render_onboarding_experience(workflow: CareerWorkflow, profile: ConfirmedPr
             return
         try:
             if uploaded is not None:
+                if uploaded.size > MAX_RESUME_UPLOAD_BYTES:
+                    st.error("简历文件超过 10MB，请压缩文件后重新上传。")
+                    return
                 text = read_resume(uploaded.name, uploaded.getvalue())
                 st.session_state["onboarding_file_name"] = uploaded.name
                 st.session_state["onboarding_resume_text"] = text
@@ -1113,7 +1186,7 @@ def _render_onboarding_experience(workflow: CareerWorkflow, profile: ConfirmedPr
                        "里面可能混有姓名、标题这类不是经历的行，建议配置 OpenAI 后重新上传。")
         else:
             message = (f"AI 提取这次没有成功，已按行拆分出 {len(extraction.facts)} 条经历。"
-                       "可以稍后点左侧「↻ 重新上传简历」再试一次。")
+                       "可以稍后点左侧「重新上传简历」再试一次。")
         _finish_onboarding(workflow, profile, extraction.facts, message, kind="success" if extraction.used_model else "info")
 
 
@@ -1131,7 +1204,7 @@ def _finish_onboarding(
         return
     try:
         confirmed = workflow.confirm_profile(ConfirmedProfile(
-            candidate_id=profile.candidate_id if profile is not None else "my-profile",
+            candidate_id=profile.candidate_id if profile is not None else _local_candidate_id(),
             facts=tuple(facts), preferences=prefs,
         ))
     except WorkflowError as err:
@@ -1155,7 +1228,7 @@ def _render_onboarding_role(workflow: CareerWorkflow, profile: ConfirmedProfile 
     saved = st.session_state.get("onboarding_prefs") or (profile.preferences if profile else None)
     _onboarding_left(
         1, "先告诉我，<b>你想找什么样的岗位？</b>",
-        "我会按这个方向帮你筛选岗位、定制简历和求职信、准备模拟面试。每一步都可以返回修改。",
+        "我会按这个方向帮你筛选新加坡的初级岗位、润色简历、准备模拟面试。目前支持数据和软件两类方向。",
     )
     with st.container(key="onb_form"):
         groups = list(ROLE_GROUPS)
@@ -1179,14 +1252,8 @@ def _render_onboarding_role(workflow: CareerWorkflow, profile: ConfirmedProfile 
         ).strip()
         role = typed or role
 
-        cities = list(CITY_OPTIONS)
-        saved_city = saved.location if saved else "Singapore"
-        if saved_city not in cities:
-            cities.append(saved_city)
-        city = st.selectbox(
-            "目标城市 *", cities, index=cities.index(saved_city),
-            accept_new_options=True, help="列表里没有的城市可以直接输入",
-        )
+        st.text_input("目标城市", value=TARGET_CITY, disabled=True,
+                      help="岗位数据来自新加坡的招聘平台，目前只支持新加坡")
         visa_labels = list(VISA_CHOICES)
         saved_visa = next(
             (k for k, v in VISA_CHOICES.items() if saved and v == saved.needs_visa_sponsorship), "暂不确定"
@@ -1198,6 +1265,7 @@ def _render_onboarding_role(workflow: CareerWorkflow, profile: ConfirmedProfile 
             "最低月薪（新币，选填，0 表示不限）", min_value=0, step=100,
             value=(saved.minimum_monthly_salary_sgd or 0) if saved else 0,
         )
+        st.caption("多数公开岗位没有写薪资和签证信息。这两项只在岗位写明时用来筛选，没写的会标为「需要核实」。")
         st.write("")
         _, mid, _ = st.columns([1, 1.4, 1])
         go = mid.button(
@@ -1208,7 +1276,7 @@ def _render_onboarding_role(workflow: CareerWorkflow, profile: ConfirmedProfile 
             st.caption("选择一个岗位方向和具体岗位后，就可以进入下一步。")
         if go and role:
             st.session_state["onboarding_prefs"] = JobPreferences(
-                role, (city or "Singapore").strip(), int(salary) if salary else None, VISA_CHOICES[visa],
+                role, TARGET_CITY, int(salary) if salary else None, VISA_CHOICES[visa],
             )
             st.session_state["onboarding_step"] = 2
             st.rerun()
@@ -1245,7 +1313,7 @@ LOGO_SVG = (
     '<svg class="logo" viewBox="0 0 48 48" aria-hidden="true">'
     '<rect width="48" height="48" rx="14" fill="#111"/>'
     '<path d="M24 10C25.3 19.5 28.5 22.7 38 24C28.5 25.3 25.3 28.5 24 38C22.7 28.5 19.5 25.3 10 24'
-    'C19.5 22.7 22.7 19.5 24 10Z" fill="#1fcf8c"/>'
+    'C19.5 22.7 22.7 19.5 24 10Z" fill="#789bb8"/>'
     '<path d="M36 8.5C36.4 11.3 36.9 11.6 39.5 12C36.9 12.4 36.4 12.7 36 15.5C35.6 12.7 35.1 12.4 32.5 12'
     'C35.1 11.6 35.6 11.3 36 8.5Z" fill="#fff"/></svg>'
 )
@@ -1254,6 +1322,14 @@ LOGO_SVG = (
 def _go_to_page(page_name: str) -> None:
     """Navigate safely via callback before the radio widget is instantiated."""
     st.session_state["workspace_page"] = page_name
+
+
+NAV_KEY = "nav_radio"
+
+
+def _on_nav_change() -> None:
+    """The user clicked the sidebar nav: record the new page before the script runs."""
+    st.session_state["workspace_page"] = st.session_state[NAV_KEY]
 
 
 def _flash(message: str, kind: str = "success") -> None:
@@ -1281,18 +1357,18 @@ def main() -> None:
     st.markdown("""
     <style>
     :root {
-      --bg:#f8fbf9;
+      --bg:#f5f8fb;
       --surface:#ffffff;
-      --surface-blue:#effbf5;
-      --surface-blue-2:#e3faf0;
-      --line:#e3e9e6;
-      --line-strong:#cfd8d4;
-      --ink:#1f2a26;
-      --ink-strong:#111111;
-      --muted:#6b7a73;
-      --accent:#1fcf8c;
-      --accent-strong:#14a86f;
-      --accent-soft:#e3faf0;
+      --surface-blue:#edf4f9;
+      --surface-blue-2:#eaf2f8;
+      --line:#dce6ee;
+      --line-strong:#cbd9e5;
+      --ink:#24384b;
+      --ink-strong:#29465e;
+      --muted:#71879a;
+      --accent:#789bb8;
+      --accent-strong:#557b9c;
+      --accent-soft:#eaf2f8;
     }
 
     .stApp,
@@ -1320,12 +1396,12 @@ def main() -> None:
 
     /* Sidebar: light surface by default, dark text on white/light areas. */
     [data-testid="stSidebar"] {
-      background:#f2fbf6;
+      background:#edf4f9;
       border-right:1px solid var(--line);
     }
     [data-testid="stSidebar"] .brand-title {
       display:flex; align-items:center; gap:10px;
-      color:#111111 !important;
+      color:#29465e !important;
       font-size:1.32rem;
       font-weight:760;
       margin:8px 0 2px;
@@ -1333,7 +1409,7 @@ def main() -> None:
     }
     [data-testid="stSidebar"] .brand-title .logo {width:32px; height:32px; flex:none;}
     [data-testid="stSidebar"] .brand-caption {
-      color:#6b7a73 !important;
+      color:#71879a !important;
       font-size:.72rem;
       letter-spacing:.10em;
       margin-bottom:18px;
@@ -1342,29 +1418,29 @@ def main() -> None:
     [data-testid="stSidebar"] label,
     [data-testid="stSidebar"] span,
     [data-testid="stSidebar"] small {
-      color:#2b3631;
+      color:#30475b;
     }
 
     /* White controls: force dark text for readability. */
     [data-testid="stSidebar"] input,
     [data-testid="stSidebar"] textarea {
-      color:#1f2a26 !important;
+      color:#24384b !important;
       background:#ffffff !important;
-      -webkit-text-fill-color:#1f2a26 !important;
+      -webkit-text-fill-color:#24384b !important;
     }
     [data-testid="stSidebar"] [data-baseweb="input"],
     [data-testid="stSidebar"] [data-baseweb="base-input"],
     [data-testid="stSidebar"] [data-baseweb="select"] > div {
       background:#ffffff !important;
-      color:#1f2a26 !important;
+      color:#24384b !important;
     }
     [data-testid="stSidebar"] [data-testid="stExpander"] {
       background:#ffffff;
-      border:1px solid #e3e9e6;
+      border:1px solid #dce6ee;
       border-radius:12px;
     }
     [data-testid="stSidebar"] [data-testid="stExpander"] * {
-      color:#2b3631;
+      color:#30475b;
     }
 
     /* Minimal navigation. Selected item is black with white text, like the onboarding steps. */
@@ -1379,12 +1455,12 @@ def main() -> None:
       transition:background .12s ease, border-color .12s ease;
     }
     [data-testid="stSidebar"] [role="radiogroup"] label:hover {
-      background:#e3faf0;
-      border-color:#c4efd9;
+      background:#eaf2f8;
+      border-color:#d5e3ee;
     }
     [data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) {
-      background:#111111;
-      border-color:#111111;
+      background:#6688a4;
+      border-color:#6688a4;
     }
     [data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) p,
     [data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) span {
@@ -1392,32 +1468,32 @@ def main() -> None:
       font-weight:650;
     }
 
-    /* Header uses the onboarding panel's mint gradient. */
+    /* Header uses the same low-saturation light-blue palette as onboarding. */
     .hero {
       margin-top:0.45rem;
       background:
-        radial-gradient(circle at 6% 100%, rgba(168,246,206,.75), transparent 45%),
-        linear-gradient(118deg,#d3f9dc 0%,#e4fbe0 60%,#dcfaf0 100%);
-      border:1px solid #cdeedd;
+        radial-gradient(circle at 6% 100%, rgba(184,211,233,.70), transparent 45%),
+        linear-gradient(118deg,#e7f0f7 0%,#eff5fa 60%,#e9f2f8 100%);
+      border:1px solid #d7e5ef;
       border-radius:20px;
       padding:27px 31px;
       color:var(--ink);
       margin-bottom:18px;
-      box-shadow:0 8px 24px rgba(20,80,50,.05);
+      box-shadow:0 8px 24px rgba(52,82,110,.045);
     }
     .hero h1 {
       font-size:1.95rem;
-      color:#111111 !important;
+      color:#29465e !important;
       margin:0 0 7px;
       font-weight:760 !important;
     }
     .hero p {
-      color:#3d4a44;
+      color:#3b5064;
       margin:0;
       font-size:.94rem;
     }
     .hero .eyebrow {
-      color:#2f7a57;
+      color:#6688a4;
       font-size:.72rem;
       font-weight:700;
       letter-spacing:.14em;
@@ -1430,24 +1506,24 @@ def main() -> None:
       font-weight:700;
       letter-spacing:.105em;
       text-transform:uppercase;
-      color:#5c6b64;
+      color:#6c8194;
       margin:23px 0 9px;
     }
     .job-banner {
       padding:13px 17px;
       border-radius:12px;
-      background:#f3fcf7;
-      border:1px solid #cdeedd;
-      color:#3d4a44;
+      background:#f2f7fb;
+      border:1px solid #d7e5ef;
+      color:#3b5064;
       margin:10px 0 17px;
     }
-    .job-banner b {color:#111111;}
+    .job-banner b {color:#29465e;}
     .soft-note {
       padding:14px 17px;
       border-radius:12px;
       background:#ffffff;
       border:1px solid var(--line);
-      color:#5c6b64;
+      color:#6c8194;
       margin:9px 0;
     }
 
@@ -1457,14 +1533,14 @@ def main() -> None:
       border:1px solid var(--line);
       border-radius:15px;
       padding:17px 18px;
-      box-shadow:0 4px 15px rgba(20,60,40,.03);
+      box-shadow:0 4px 15px rgba(52,82,110,.025);
     }
     [data-testid="stMetricValue"] {
       font-weight:740;
-      color:#111111;
+      color:#29465e;
     }
     [data-testid="stMetricLabel"] {
-      color:#5c6b64;
+      color:#6c8194;
     }
     [data-testid="stVerticalBlockBorderWrapper"] > div {
       border-radius:15px !important;
@@ -1488,44 +1564,44 @@ def main() -> None:
       border-radius:999px;
       min-height:2.65rem;
       font-weight:620;
-      border-color:#d9e1dd;
-      color:#1f2a26;
+      border-color:#d5e2ec;
+      color:#24384b;
       background:#ffffff;
     }
     div.stButton button:hover,
     div.stDownloadButton button:hover {
-      border-color:#111111;
-      color:#111111;
+      border-color:#29465e;
+      color:#29465e;
       background:#ffffff;
     }
     div.stButton button[kind="primary"] {
-      background:#111111;
-      border-color:#111111;
+      background:#29465e;
+      border-color:#29465e;
       color:#ffffff;
     }
     div.stButton button[kind="primary"]:hover {
-      background:#333333;
-      border-color:#333333;
+      background:#36546d;
+      border-color:#36546d;
       color:#ffffff;
     }
     div.stButton button[kind="primary"] * {color:#ffffff;}
     .timeline {display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:2px 0 12px;}
     .tl-step {display:inline-flex; flex-direction:column; padding:6px 12px; border-radius:12px;
-      background:#f2f4f3; color:#9aa8a1; border:1px solid #e3e9e6; min-width:84px;}
+      background:#f1f5f9; color:#8fa2b3; border:1px solid #dce6ee; min-width:84px;}
     .tl-step b {font-size:.84rem; font-weight:650;}
     .tl-step i {font-style:normal; font-size:.74rem;}
-    .tl-step.done {background:#e3faf0; color:#0f3d2a; border-color:#c4efd9;}
-    .tl-arrow {color:#9aa8a1;}
+    .tl-step.done {background:#eaf2f8; color:#29465e; border-color:#d5e3ee;}
+    .tl-arrow {color:#8fa2b3;}
     .status-pill {display:inline-block; padding:4px 12px; border-radius:999px; font-size:.82rem;
-      font-weight:650; background:#f2f4f3; color:#3d4a44; float:right;}
-    .status-pill.s-applied, .status-pill.s-interviewing {background:#111111; color:#ffffff;}
-    .status-pill.s-offer {background:#1fcf8c; color:#ffffff;}
-    .status-pill.s-rejected, .status-pill.s-withdrawn {background:#f2f4f3; color:#9aa8a1;}
+      font-weight:650; background:#f1f5f9; color:#3b5064; float:right;}
+    .status-pill.s-applied, .status-pill.s-interviewing {background:#29465e; color:#ffffff;}
+    .status-pill.s-offer {background:#789bb8; color:#ffffff;}
+    .status-pill.s-rejected, .status-pill.s-withdrawn {background:#f1f5f9; color:#8fa2b3;}
     div.stFormSubmitButton button {border-radius:999px; min-height:2.65rem; font-weight:620;}
     div.stFormSubmitButton button[kind="primaryFormSubmit"] {
-      background:#111111; border-color:#111111; color:#ffffff;
+      background:#29465e; border-color:#29465e; color:#ffffff;
     }
-    div.stFormSubmitButton button[kind="primaryFormSubmit"]:hover {background:#333333; border-color:#333333;}
+    div.stFormSubmitButton button[kind="primaryFormSubmit"]:hover {background:#36546d; border-color:#36546d;}
     div.stFormSubmitButton button[kind="primaryFormSubmit"] * {color:#ffffff;}
 
     [data-testid="stDataFrame"] {
@@ -1535,21 +1611,21 @@ def main() -> None:
     }
 
     .report-score {
-      background:#e3faf0;
-      border:1px solid #c4efd9;
+      background:#eaf2f8;
+      border:1px solid #d5e3ee;
       border-radius:14px;
       padding:16px 18px;
       margin:4px 0 12px;
     }
     .report-score .number {
       font-size:1.65rem;
-      color:#0f3d2a;
+      color:#29465e;
       font-weight:760;
       line-height:1.05;
     }
     .report-score .label {
       font-size:.76rem;
-      color:#5c6b64;
+      color:#6c8194;
       margin-top:5px;
     }
     .report-list {
@@ -1559,9 +1635,9 @@ def main() -> None:
       padding:14px 16px;
       min-height:118px;
     }
-    .report-list b {color:#111111;}
+    .report-list b {color:#29465e;}
     .report-list ul {padding-left:1.15rem;margin:.45rem 0 0;}
-    .report-list li {color:#3d4a44;margin:.25rem 0;}
+    .report-list li {color:#3b5064;margin:.25rem 0;}
     .mini-flow {
       display:flex;
       flex-direction:column;
@@ -1576,14 +1652,14 @@ def main() -> None:
       padding:8px 12px;
       border-radius:10px;
       background:#ffffff;
-      border:1px solid #d9e1dd;
-      color:#1f2a26;
+      border:1px solid #d5e2ec;
+      color:#24384b;
       font-size:.84rem;
       font-weight:620;
       line-height:1.25;
     }
     .mini-arrow {
-      color:#9aa8a1;
+      color:#8fa2b3;
       font-size:.92rem;
       line-height:1;
       height:13px;
@@ -1601,11 +1677,23 @@ def main() -> None:
       line-height:1.5;
       border:1px solid;
     }
-    .chip-have {background:#e8f5ec;border-color:#bfe0c9;color:#2f6b43;}
-    .chip-gap {background:#fdf1e4;border-color:#f0d2ad;color:#8a5a1f;}
-    .chip-unknown {background:#f2f4f3;border-color:#dde3e0;color:#5c6b64;}
+    .chip-have {background:#e7f0f7;border-color:#d0e0eb;color:#476a85;}
+    .chip-gap {background:#f1f5f9;border-color:#d8e4ed;color:#6d8295;}
+    .chip-unknown {background:#f1f5f9;border-color:#dce6ee;color:#6c8194;}
     .chip-row {margin:4px 0 8px;}
-    .chip-row .chip-title {font-size:.8rem;color:#5c6b64;margin-right:6px;font-weight:650;}
+    .chip-row .chip-title {font-size:.8rem;color:#6c8194;margin-right:6px;font-weight:650;}
+    .score-row {display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:-4px 0 10px;}
+    .score-pill {background:var(--ink-strong); color:#fff; border-radius:999px; padding:3px 12px;
+      font-size:.86rem; font-weight:650;}
+    .score-note {font-size:.78rem; color:var(--muted);}
+    .line-list {margin:6px 0 8px;}
+    .line-list .line-title {font-size:.8rem; color:#6c8194; font-weight:650; margin-bottom:2px;}
+    .line-list ul {margin:0; padding-left:1.1rem;}
+    .line-list li {font-size:.86rem; line-height:1.55; margin:1px 0;}
+    .line-have li::marker {color:var(--accent);}
+    .line-have li {color:#36546d;}
+    .line-gap li::marker {color:#a7b9c9;}
+    .line-gap li {color:#5a7084;}
 
     @media(max-width:760px) {
       .block-container {padding-top:1rem;}
@@ -1658,7 +1746,7 @@ def main() -> None:
         st.stop()
 
     with reupload_slot:
-        st.button("↻ 重新上传简历", key="reupload_resume", on_click=_reopen_onboarding,
+        st.button("重新上传简历", key="reupload_resume", on_click=_reopen_onboarding,
                   use_container_width=True, help="换一份简历，或修改求职方向和城市")
 
     # 顶部全局状态横幅：所有模块共用候选人及岗位上下文。
@@ -1666,16 +1754,18 @@ def main() -> None:
     selected_job = workflow.selected_job
     steps = workflow.progress()
     page_states = {STEP_PAGES[s.key]: s.state for s in steps}
-    # 当前页面记在 workspace_page 里，导航只负责显示和切换。导航文字带有状态图标，
-    # 图标变化时 Streamlit 会把它当成新控件；用 index 恢复，就不会跳回第一页。
+    # 当前页面记在 workspace_page 里。导航用固定的 key，不传 index：index 一变，
+    # Streamlit 就当它是新控件，用户点的那一下会被丢掉，要点两次才能切页。
+    # 用户点导航时由 _on_nav_change 先改 workspace_page；程序跳页时在这里同步导航的选中项。
     current_page = st.session_state.get("workspace_page", pages[0])
     if current_page not in pages:  # 例如旧版本留下的「工作台概览」
         current_page = pages[0]
+    # 每次都写一遍：从引导页回来时导航是重新画的，Streamlit 留着旧值却不会推给页面，
+    # 不写的话导航会停在第一项，和实际页面对不上。
+    st.session_state[NAV_KEY] = current_page
     with nav_slot:
-        page = st.radio(
-            "导航", pages, index=pages.index(current_page), label_visibility="collapsed",
-            format_func=lambda p: f"{STEP_ICONS[page_states[p]]}  {p}" if p in page_states else p,
-        )
+        page = st.radio("导航", pages, key=NAV_KEY, label_visibility="collapsed",
+                        on_change=_on_nav_change)
     st.session_state["workspace_page"] = page
 
     # 进入岗位发现页时，按引导里填的方向和经历自动列出岗位；档案改了会重新搜索。
@@ -1698,7 +1788,7 @@ def main() -> None:
     _render_stepper(steps, page)
     _render_agent_card(workflow, steps, page, searched=bool(st.session_state.get("last_matches")))
     if _is_demo_profile(profile):
-        st.info("当前使用示例档案（演示用）。点左侧「↻ 重新上传简历」，换成你自己的简历。")
+        st.info("当前使用示例档案（演示用）。点左侧「重新上传简历」，换成你自己的简历。")
     if selected_job:
         st.markdown(
             '<div class="job-banner">当前岗位　'
@@ -1717,7 +1807,7 @@ def main() -> None:
 
         matches = st.session_state.get("last_matches", ())
         if not matches:
-            st.info("暂时没有找到匹配的岗位。可以点「↻ 重新搜索岗位」，或点左侧「↻ 重新上传简历」调整求职方向。")
+            st.info("暂时没有找到匹配的岗位。可以点「↻ 重新搜索岗位」，或点左侧「重新上传简历」调整求职方向。")
         elif all(m.job.source_url.startswith("https://example.com/") for m in matches):
             st.caption("🧪 目前是示例岗位（合成数据），按你的经历关键词排序。接入真实岗位来源后会自动替换。")
         for match in matches:
@@ -1727,17 +1817,32 @@ def main() -> None:
                 c_info, c_act = st.columns([4.2, 1.2])
                 with c_info:
                     st.markdown(f"### {job.title} — {job.company} (`{job.location}`)")
-                    st.write(job.description)
+                    score, main_reasons, detail_reasons = _split_reasons(match.match_reasons)
+                    tags = ""
+                    if score:
+                        tags += (f'<span class="score-pill">匹配评分 {score}</span>'
+                                 '<span class="score-note">按规则计算，不代表录用概率</span>')
+                    if _is_synthetic_job(job):
+                        tags += '<span class="chip chip-unknown">🧪 合成数据</span>'
+                    if tags:
+                        st.markdown(f'<div class="score-row">{tags}</div>', unsafe_allow_html=True)
+                    st.write(_preview(job.description))
+                    if len(" ".join(job.description.split())) > DESCRIPTION_PREVIEW_CHARS:
+                        with st.expander("查看完整岗位描述"):
+                            st.write(job.description)
                     st.markdown(
-                        _chip_row("✅ 你具备", match.match_reasons, "have")
-                        + _chip_row("⚠️ 你还缺少", match.gaps or ("暂未发现",), "gap")
+                        _line_list("✅ 你具备", main_reasons or ("暂无",), "have")
+                        + _line_list("⚠️ 你还缺少", match.gaps or ("暂未发现",), "gap")
                         + _chip_row(
-                            "❓ 招聘信息没写明",
+                            "❓ 需要核实",
                             [_label(f, UNKNOWN_FIELD_LABELS) for f in match.unknown_fields] or ["无"],
                             "unknown",
                         ),
                         unsafe_allow_html=True,
                     )
+                    if detail_reasons:
+                        with st.expander("评分明细"):
+                            st.markdown("\n".join(f"- {r}" for r in detail_reasons))
                     st.markdown(f"[查看原始招聘链接]({job.source_url})")
                 with c_act:
                     st.write("")
@@ -1761,11 +1866,29 @@ def main() -> None:
 
     # ==================== 简历润色 ====================
     elif page == "简历润色":
-        _render_resume_review(workflow, profile, selected_job)
+        if selected_job is None:
+            st.info("请先在「岗位发现」选择一个目标岗位，再开始简历润色。")
+            st.button(
+                "前往岗位发现",
+                type="primary",
+                on_click=_go_to_page,
+                args=("岗位发现",),
+            )
+        else:
+            _render_resume_review(workflow, profile, selected_job)
 
     # ==================== 模拟面试 ====================
     elif page == "模拟面试":
-        _render_interview(workflow, selected_job, extra_interview_sources)
+        if selected_job is None:
+            st.info("请先在「岗位发现」选择一个目标岗位，再开始模拟面试。")
+            st.button(
+                "前往岗位发现",
+                type="primary",
+                on_click=_go_to_page,
+                args=("岗位发现",),
+            )
+        else:
+            _render_interview(workflow, selected_job, extra_interview_sources)
 
     # ==================== 投递追踪 ====================
     elif page == "投递追踪":
@@ -1785,7 +1908,7 @@ def main() -> None:
         if selected_job and not any(a["job_id"] == selected_job.job_id for a in apps):
             with st.container(border=True):
                 st.markdown(f"**登记当前岗位：{html.escape(selected_job.title)} · {html.escape(selected_job.company)}**")
-                st.caption(f"会自动关联这个岗位最近确认的简历版本。标记「已投递」时，默认 {FOLLOW_UP_DAYS} 天后提醒你跟进。")
+                st.caption(f"优先关联已通过审核的简历版本；若没有，则关联最近一版。标记「已投递」时，默认 {FOLLOW_UP_DAYS} 天后提醒你跟进。")
                 r1, r2, _ = st.columns([1.3, 1.3, 2])
                 if r1.button("✅ 我已投递", type="primary", use_container_width=True, key="track_applied"):
                     _record_application(workflow, ApplicationStatus.APPLIED)
