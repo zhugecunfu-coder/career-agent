@@ -319,10 +319,429 @@
         "Inner join returns only rows with matching keys in both tables",
         "Outer join returns all rows from one or both tables, filling unmatched columns with NULL"
       ]
+    },
+    {
+      "text": "What type of data would you provide when the stakeholders ask for data relating to the recent sales?",
+      "dimension": "technical",
+      "company": "Shopee",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW102599005.htm",
+      "reference_points": ["Clarify the specific purpose and time frame", "Provide aggregated trends (weekly/monthly revenue)", "Segment by product category or region", "Highlight key metrics like conversion rate and AOV"]
+    },
+    {
+      "text": "What is your biggest strength?",
+      "dimension": "behavioral",
+      "company": "Shopee",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW106374659.htm",
+      "reference_points": ["Strength aligned with data analysis (e.g., attention to detail, SQL proficiency)"]
+    },
+    {
+      "text": "What is your biggest distribution in your last experiences?",
+      "dimension": "behavioral",
+      "company": "Shopee",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW106374659.htm",
+      "reference_points": ["Quantifiable impact delivered (e.g., dashboard adoption, cost reduction)", "Clear ownership of the project"]
+    },
+    {
+      "text": "How do you use AI in your daily workflow?",
+      "dimension": "technical",
+      "company": "Shopee",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW106374659.htm",
+      "reference_points": ["Code generation and debugging (e.g., Copilot, ChatGPT)", "Drafting documentation or emails", "Brainstorming analytical approaches"]
+    },
+    {
+      "text": "How do you ensure the output from AI is correct?",
+      "dimension": "technical",
+      "company": "Shopee",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW106374659.htm",
+      "reference_points": ["Manual code review and logic verification", "Run unit tests or sanity checks on sample data", "Cross-reference with official documentation"]
+    },
+    {
+      "text": "What is the most challenging thing you have done?",
+      "dimension": "behavioral",
+      "company": "Shopee",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW105444740.htm",
+      "reference_points": ["Complex technical hurdle (e.g., messy data, performance tuning)", "Stakeholder management or conflicting priorities", "Successful resolution and learning outcome"]
+    },
+        {
+      "text": "How do you define success for a feature or a campaign?",
+      "dimension": "technical",
+      "company": "Shopee",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW105111662.htm",
+      "reference_points": ["Clarify the core business goal", "Define a North Star Metric", "Break down into funnel metrics", "Set guardrail metrics to monitor side effects", "Measure long-term impact and statistical significance"]
+    },
+    {
+      "text": "If you have channels with users and a few of these channels have low user activity, how would you drive growth?",
+      "dimension": "technical",
+      "company": "Shopee",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW103356978.htm",
+      "reference_points": ["Analyze root cause (is it low traffic or low engagement?)", "Segment users (new vs. active, demographics)", "Improve content relevance or recommendation algorithm", "Implement re-engagement campaigns (push notifications, incentives)"]
+    },
+    {
+      "text": "What type of data would you provide when the stakeholders ask for data relating to the recent sales?",
+      "dimension": "technical",
+      "company": "Shopee",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW102599005.htm",
+      "reference_points": ["Clarify specific purpose and timeframe", "Provide aggregated trends (e.g., daily/weekly sales)", "Segment by product category, region, or customer type", "Highlight key metrics like conversion rate, AOV, and total revenue"]
+    },
+    {
+      "text": "Difference between Calculated Columns and Measures?",
+      "dimension": "technical",
+      "company": "Shopee",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW100584694.htm",
+      "reference_points": ["Calculated columns are computed row-by-row at refresh time and stored in the model", "Measures are computed dynamically at query time based on filter context", "Use columns for row-level attributes; use measures for aggregations"]
+    },
+    {
+      "text": "How to handle missing values?",
+      "dimension": "technical",
+      "company": "Shopee",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW100584694.htm",
+      "reference_points": ["Deletion (listwise or pairwise)", "Imputation (mean, median, mode, or predictive models)", "Flagging missing values with a separate indicator variable"]
+    },
+    {
+      "text": "Difference between SUM and SUMX?",
+      "dimension": "technical",
+      "company": "Shopee",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW100584694.htm",
+      "reference_points": ["SUM adds values in a single column", "SUMX iterates over a table row by row, evaluates an expression, then sums the results"]
+    },
+    {
+      "text": "What is DAX and give an example? Which DAX did you use while doing a project?",
+      "dimension": "technical",
+      "company": "Shopee",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW100584694.htm",
+      "reference_points": ["DAX is Data Analysis Expressions, the formula language in Power BI", "Examples include CALCULATE(), FILTER(), SUMX(), DIVIDE()", "Mention a project-specific use case, such as calculating year-over-year growth"]
+    },
+    {
+      "text": "How do you disable a graph that is changing dynamically?",
+      "dimension": "technical",
+      "company": "Shopee",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW100584694.htm",
+      "reference_points": ["Pin the visual in Power BI to freeze its current state", "Turn off interactions (Edit Interactions) for specific visuals", "Export as a static image if the dynamic update is no longer needed"]
+    },
+    {
+      "text": "Explain RLS (Row Level Security) and how do you implement RLS?",
+      "dimension": "technical",
+      "company": "Shopee",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW100584694.htm",
+      "reference_points": ["RLS restricts data access for specific users", "Implement in Power BI Desktop by creating roles and DAX filters (e.g., [Region] = USERPRINCIPALNAME())", "Test with 'View as Role' before publishing"]
+    },
+    {
+      "text": "Types of filters in Power BI?",
+      "dimension": "technical",
+      "company": "Shopee",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW100584694.htm",
+      "reference_points": ["Visual-level filters (apply to a single chart)", "Page-level filters (apply to all visuals on a page)", "Report-level filters (apply to all pages)", "Drill-through filters (pass context from one page to another)"]
+    },
+    {
+      "text": "How do you use moving window function?",
+      "dimension": "technical",
+      "company": "Shopee",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW100302536.htm",
+      "reference_points": ["Calculate rolling metrics like moving average over a specified window", "Use SQL window functions with ROWS BETWEEN PRECEDING AND CURRENT ROW", "Apply in time-series analysis to smooth out short-term fluctuations"]
+    },
+    {
+      "text": "Customer satisfaction seems to be dropping — how would you, as the BI, evaluate or validate that?",
+      "dimension": "technical",
+      "company": "Shopee",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW99567590.htm",
+      "reference_points": ["Check metric definition (CSAT, NPS, or complaint rate)", "Segment by product line, region, and user cohort", "Analyze correlated data (e.g., delivery delays, app bugs)", "Perform statistical significance testing to rule out noise"]
+    },
+    {
+      "text": "Why did you choose data analyst position over data scientist?",
+      "dimension": "behavioral",
+      "company": "Shopee",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW98290348.htm",
+      "reference_points": ["Preference for business impact and decision-making", "Interest in data visualization and storytelling", "Enjoyment of SQL and data wrangling over complex machine learning modeling"]
+    },
+    {
+      "text": "Explain a challenging data/modeling project you worked on, how you validated the model, and how you handled data quality issues.",
+      "dimension": "technical",
+      "company": "TikTok",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/TikTok-Interview-E2230881-RVW105202990.htm",
+      "reference_points": ["Train/validation/test split to validate model", "Metrics evaluation (e.g., accuracy, F1-score, AUC)", "Handling missing values via imputation or removal", "Outlier detection and standardization"]
+    },
+    {
+      "text": "Why do you want to work at TikTok?",
+      "dimension": "behavioral",
+      "company": "TikTok",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/TikTok-Interview-E2230881-RVW101783226.htm",
+      "reference_points": ["Interest in short-form video or social media", "Admiration for the company culture or product", "Alignment with personal career goals"]
+    },
+    {
+      "text": "What is your experience with relational databases (SQL, MySQL, Oracle, PostgreSQL)?",
+      "dimension": "technical",
+      "company": "TikTok",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/TikTok-Interview-E2230881-RVW99924971.htm",
+      "reference_points": ["Complex JOINs and subqueries", "Window functions and CTEs", "Query optimization and indexing"]
+    },
+    {
+      "text": "What is your experience with big data and non-relational databases (Hive, Hadoop, HDFS, MongoDB)?",
+      "dimension": "technical",
+      "company": "TikTok",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/TikTok-Interview-E2230881-RVW99924971.htm",
+      "reference_points": ["Distributed storage concepts (HDFS)", "Writing HiveQL for batch processing", "Schema design in NoSQL (MongoDB)"]
+    },
+    {
+      "text": "What kind of pain points do you think the pillar would face?",
+      "dimension": "behavioral",
+      "company": "TikTok",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/TikTok-Interview-E2230881-RVW98423155.htm",
+      "reference_points": ["Data silos or integration issues", "Tracking and attribution difficulties", "Aligning product metrics with business goals"]
+    },
+    {
+      "text": "How do window functions work?",
+      "dimension": "technical",
+      "company": "TikTok",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/TikTok-Interview-E2230881-RVW97676456.htm",
+      "reference_points": ["Perform calculations across a set of rows related to the current row", "Requires OVER() clause with PARTITION BY and ORDER BY", "Examples include ROW_NUMBER(), RANK(), LEAD(), LAG()"]
+    },
+    {
+      "text": "Tell me about a project you are most proud of.",
+      "dimension": "behavioral",
+      "company": "TikTok",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/TikTok-Interview-E2230881-RVW95671852.htm",
+      "reference_points": ["Clear STAR structure", "Quantifiable business impact", "Personal technical contribution"]
+    },
+    {
+      "text": "What is a social media app you use and what would you improve about it?",
+      "dimension": "behavioral",
+      "company": "TikTok",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/TikTok-Interview-E2230881-RVW95539145.htm",
+      "reference_points": ["Identify a specific user pain point", "Propose a data-informed feature improvement", "Consider the impact on user retention or engagement"]
+    },
+    {
+      "text": "What is the difference between KNN and K-means?",
+      "dimension": "technical",
+      "company": "TikTok",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/TikTok-Interview-E2230881-RVW93763773.htm",
+      "reference_points": ["KNN is supervised learning; K-means is unsupervised learning", "KNN predicts based on nearest neighbors; K-means groups data by centroid distance", "Choosing 'k' means different things (number of neighbors vs number of clusters)"]
+    },
+    {
+      "text": "GMV decrease, how to analyze?",
+      "dimension": "technical",
+      "company": "TikTok",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/TikTok-Interview-E2230881-RVW92957570.htm",
+      "reference_points": ["Deconstruct GMV into Traffic x Conversion Rate x Average Order Value", "Segment by time, geography, user demographics, or product category", "Identify if it's a supply-side or demand-side issue", "Check external factors (seasonality, competitors)"]
+    },
+    {
+      "text": "What metrics would you include on a dashboard for the Legal and Government Relations teams?",
+      "dimension": "technical",
+      "company": "TikTok",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/TikTok-Interview-E2230881-RVW89468284.htm",
+      "reference_points": ["Number of regulatory inquiries or escalations", "Compliance rates across different regions", "Content takedown requests and response times", "Sentiment analysis of policy changes"]
+    },
+        {
+      "text": "If you were tasked to find the reason for the declining retention rate, what would you do?",
+      "dimension": "technical",
+      "company": "Shopee",
+      "role": "Business Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW95457696.htm",
+      "reference_points": ["Define the retention metric (e.g., Day 1, Day 7, Day 30)", "Segment by user cohort, acquisition channel, and demographics", "Analyze the user funnel for drop-offs", "Check external factors (competitor launches, seasonality)"]
+    },
+    {
+      "text": "What are your own strengths and weaknesses?",
+      "dimension": "behavioral",
+      "company": "Shopee",
+      "role": "Business Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW95544725.htm",
+      "reference_points": ["Strength tied to business analysis (e.g., analytical thinking, communication)", "Weakness with a demonstrated plan for improvement"]
+    },
+    {
+      "text": "How do you see yourself contributing to the business analyst team?",
+      "dimension": "behavioral",
+      "company": "Shopee",
+      "role": "Business Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW95118960.htm",
+      "reference_points": ["Bridging the gap between technical data and business strategy", "Improving reporting processes or automating dashboards", "Bringing a data-driven culture to decision making"]
+    },
+    {
+      "text": "How to improve drop off parcel bins?",
+      "dimension": "technical",
+      "company": "Shopee",
+      "role": "Business Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW88884918.htm",
+      "reference_points": ["Analyze current drop-off usage data and user pain points", "Optimize bin location and capacity planning", "Improve the user app experience (e.g., QR code scanning, real-time availability)"]
+    },
+    {
+      "text": "How to make a decision on a product?",
+      "dimension": "technical",
+      "company": "Shopee",
+      "role": "Business Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW83991688.htm",
+      "reference_points": ["Define the problem and business goal", "Gather data and evaluate options (cost-benefit analysis)", "Consider user impact and technical feasibility", "Use frameworks like RICE or A/B testing to validate"]
+    },
+    {
+      "text": "What can Lazada improve?",
+      "dimension": "behavioral",
+      "company": "Shopee",
+      "role": "Business Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW81959692.htm",
+      "reference_points": ["Identify a specific user experience or operational flaw", "Propose a data-backed solution (e.g., search relevance, delivery speed)", "Compare with industry standards"]
+    },
+    {
+      "text": "How did you cope with difficult situations when working in a group?",
+      "dimension": "behavioral",
+      "company": "Shopee",
+      "role": "Business Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/Shopee-Interview-E1263091-RVW81241001.htm",
+      "reference_points": ["Describe a specific conflict (e.g., differing opinions, tight deadline)", "Show active listening and compromise", "Highlight the positive outcome and what was learned"]
+    },
+    {
+      "text": "What is the granularity of the spending table used in your query?",
+      "dimension": "technical",
+      "company": "TikTok",
+      "role": "Business Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.lockedinai.com/company-details/unpublic_T_1f467423/a7a52234-0dd2-410e-96ad-1e80efec716c",
+      "reference_points": ["Understand row-level data definition (e.g., daily spend per advertiser per campaign)", "Clarify primary keys and aggregation levels", "Ensure the granularity aligns with the analysis requirement"]
+    },
+    {
+      "text": "If average spending per advertiser dropped by a fixed amount from one month to the next, what are your top three hypotheses for why that happened?",
+      "dimension": "technical",
+      "company": "TikTok",
+      "role": "Business Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.lockedinai.com/company-details/unpublic_T_1f467423/a7a52234-0dd2-410e-96ad-1e80efec716c",
+      "reference_points": ["Budget shifts (seasonality, end of major shopping events)", "Advertiser churn (smaller advertisers leaving, lowering the average)", "Platform changes (bidding algorithm updates, ad format changes reducing spend)"]
+    },
+    {
+      "text": "What data project have you conducted?",
+      "dimension": "behavioral",
+      "company": "TikTok",
+      "role": "Business Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/TikTok-Interview-E2230881-RVW104069946.htm",
+      "reference_points": ["Clear STAR structure", "Quantifiable business impact", "Specific technical tools and methodologies used"]
+    },
+    {
+      "text": "Tell me a time you used data to drive business decision.",
+      "dimension": "behavioral",
+      "company": "TikTok",
+      "role": "Business Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/TikTok-Interview-E2230881-RVW102817430.htm",
+      "reference_points": ["Identify a business problem or opportunity", "Describe the data analysis conducted", "Explain how insights influenced stakeholders", "Highlight the resulting business outcome"]
+    },
+    {
+      "text": "Do you know SQL, and how you implemented it in your role?",
+      "dimension": "technical",
+      "company": "TikTok",
+      "role": "Business Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/TikTok-Interview-E2230881-RVW99973730.htm",
+      "reference_points": ["Complex joins and subqueries", "Data extraction and transformation", "Performance optimization"]
+    },
+    {
+      "text": "How did you find insights in your projects and how did it impact the team and organization?",
+      "dimension": "behavioral",
+      "company": "TikTok",
+      "role": "Business Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/TikTok-Interview-E2230881-RVW99973730.htm",
+      "reference_points": ["Used exploratory data analysis to uncover trends", "Translated data into actionable recommendations", "Communicated findings to stakeholders to drive change"]
+    },
+    {
+      "text": "What tools you use to automate your reports?",
+      "dimension": "technical",
+      "company": "TikTok",
+      "role": "Business Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/TikTok-Interview-E2230881-RVW99973730.htm",
+      "reference_points": ["Python (Pandas, Airflow) for data pipelines", "BI tools like Tableau or Power BI for scheduled refreshes", "SQL scripts for automated data extraction"]
+    },
+    {
+      "text": "What data visualization tools you use? And can you describe the process?",
+      "dimension": "technical",
+      "company": "TikTok",
+      "role": "Business Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/TikTok-Interview-E2230881-RVW99973730.htm",
+      "reference_points": ["Tools: Tableau, Power BI, Looker, etc.", "Process: Define requirement, connect data, clean data, design visual layout, build interactivity, test and publish"]
+    },
+    {
+      "text": "Describe how would you investigate a KPI measurement drop?",
+      "dimension": "technical",
+      "company": "TikTok",
+      "role": "Business Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/TikTok-Interview-E2230881-RVW88531858.htm",
+      "reference_points": ["Check data quality (logging errors, tracking issues)", "Segment the KPI by dimensions (device, geography, user cohort)", "Analyze time series to identify if the drop was sudden or gradual", "Look for external factors (competitors, seasonal trends)"]
+    },
+    {
+      "text": "Describe a situation when you are intelligently challenged.",
+      "dimension": "behavioral",
+      "company": "TikTok",
+      "role": "Business Analyst",
+      "platform": "Glassdoor (Singapore)",
+      "url": "https://www.glassdoor.sg/Interview/TikTok-Interview-E2230881-RVW65810245.htm",
+      "reference_points": ["Describe a complex problem or counter-argument", "Show critical thinking and openness to feedback", "Explain how you resolved it with data or logical reasoning"]
     }
-
-
-
-
   ]
 }
