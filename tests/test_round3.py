@@ -8,7 +8,7 @@ class Source:
     def fetch(self):
         return (
             Job('a','A','Junior Data Analyst','Singapore, Jurong East','SQL Python pandas. SGD 4000 per month.','https://example.com/a'),
-            Job('b','B','Junior Data Analyst','Singapore, Central','SQL. SGD 6000 per month.','https://example.com/b'),
+            Job('b','B','Junior Data Analyst','Singapore, Central','SQL Python pandas. SGD 6000 per month.','https://example.com/b'),
             Job('c','C','Product Manager','Singapore','SGD 9000 per month.','https://example.com/c'),
             Job('d','D','Junior Data Analyst','Singapore','SQL Python pandas.','https://example.com/d'),
         )

@@ -120,3 +120,81 @@ def test_cross_platform_duplicate_same_agency_and_title_is_collapsed():
             )
     matches = SingaporeJobMatcher(Source()).search(profile())
     assert len(matches) == 1
+
+
+def _software_profile():
+    from dataclasses import replace
+    base = profile()
+    return replace(base, preferences=replace(base.preferences, role="Software Engineer"))
+
+
+def _score(match):
+    return int(match.match_reasons[0].split("：")[1].split("/")[0])
+
+
+def test_one_recognised_skill_is_not_full_skill_marks():
+    from career_agent.contracts import Job
+    class Source:
+        def fetch(self):
+            return (Job("se", "GovTech", "Software Engineer", "Singapore",
+                        "Build services in Python.", "https://example.com/se"),)
+    (match,) = SingaporeJobMatcher(Source()).search(_software_profile())
+    skill = next(x for x in match.match_reasons if x.startswith("已确认技能匹配："))
+    assert skill.startswith("已确认技能匹配：12/35")  # 1 of 1 skill, counted over at least 3
+    assert _score(match) < 80
+
+
+def test_senior_titles_rank_below_entry_titles():
+    from career_agent.contracts import Job
+    from team_job_search import SENIOR_TITLE_NOTE
+    class Source:
+        def fetch(self):
+            text = "Build services in Python and SQL."
+            return (Job("staff", "GovTech", "Staff Software Engineer", "Singapore", text, "https://example.com/staff"),
+                    Job("either", "GovTech", "Senior/ Software Engineer", "Singapore", text, "https://example.com/either"),
+                    Job("junior", "GovTech", "Junior Software Engineer", "Singapore", text, "https://example.com/junior"))
+    matches = SingaporeJobMatcher(Source()).search(_software_profile())
+    assert [m.job.job_id for m in matches] == ["junior", "either", "staff"]
+    staff = matches[-1]
+    assert any(SENIOR_TITLE_NOTE in r for r in staff.match_reasons)
+    assert any("经验/级别匹配：0/10" in r for r in staff.match_reasons)
+
+
+def _matches_for(role, *titles, text="Build services in Python and SQL."):
+    from dataclasses import replace
+    from career_agent.contracts import Job
+    class Source:
+        def fetch(self):
+            return tuple(Job(t, "GovTech", t, "Singapore", text, f"https://example.com/{i}") for i, t in enumerate(titles))
+    base = profile()
+    return SingaporeJobMatcher(Source(), max_results=50).search(
+        replace(base, preferences=replace(base.preferences, role=role)))
+
+
+def _role_points(match):
+    return int(next(x for x in match.match_reasons if x.startswith("职位名称匹配：")).split("：")[1].split("/")[0])
+
+
+def test_close_titles_get_partial_role_points_and_unrelated_ones_are_dropped():
+    matches = {m.job.title: _role_points(m) for m in _matches_for(
+        "Cloud Engineer", "Cloud Platform Engineer", "DevOps Engineer", "Assistant Director (Cloud Platforms)", "Accountant")}
+    assert matches == {"Cloud Platform Engineer": 40, "DevOps Engineer": 30}
+
+
+def test_manager_titles_that_mention_developers_are_not_software_jobs():
+    titles = {m.job.title for m in _matches_for(
+        "Software Engineer", "Full Stack Developer", "Principal Product Manager, Developer Productivity")}
+    assert titles == {"Full Stack Developer"}
+
+
+def test_senior_title_keeps_part_of_the_role_points():
+    (match,) = _matches_for("Data Engineer", "Senior Data Engineer")
+    assert _role_points(match) == 30
+    assert any("高级职位按 75% 计" in r for r in match.match_reasons)
+
+
+def test_software_skills_are_recognised_and_reports_to_is_not_a_skill():
+    from team_job_search import _extract_skills
+    text = "Reports to the lead. Uses React, TypeScript, Docker, Kubernetes on AWS with CI/CD and C++."
+    assert _extract_skills(text) == {"react", "typescript", "docker", "kubernetes", "aws", "ci/cd", "c++"}
+    assert "reporting" in _extract_skills("Prepared weekly reports for the team.")

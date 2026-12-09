@@ -26,7 +26,9 @@ _SKILL_ALIASES: dict[str, tuple[str, ...]] = {
     "data cleaning": (r"\bdata clean(?:ing|ed|s|se|sing)\b", r"\bclean(?:ed|ing)? (?:and )?(?:reconcil(?:e|ed|iation)|validat(?:e|ed|ion))? ?(?:survey |research |customer |business )?data\b", r"\bdata cleansing\b"),
     "data reconciliation": (r"\bdata reconciliat(?:e|ed|ion)\b", r"\breconcil(?:e|ed|ing) (?:survey |research |customer |business )?data\b"),
     "dashboard development": (r"\bdashboard(?:s)?\b", r"\bdevelop(?:ed|ing)? dashboards?\b", r"\bbi dashboards?\b"),
-    "reporting": (r"\breport(?:s|ing|ed)?\b", r"\bweekly reporting\b", r"\brecurring reports?\b"),
+    # Not a bare "report": "reports to the manager" is in most postings and is not a skill.
+    "reporting": (r"\breporting\b", r"\b(?:weekly|monthly|recurring|management|financial|business|analytical) reports?\b",
+                  r"\b(?:prepare|prepared|preparing|write|wrote|writing|build|built|produce|produced) (?:\w+ )?reports?\b"),
     "communication": (r"\bcommunicat(?:e|ion|ing)\b", r"\bwritten communication\b"),
     "stakeholder management": (r"\bstakeholders?\b", r"\bstakeholder management\b"),
     "financial modelling": (r"\bfinancial modell?ing\b",),
@@ -40,6 +42,49 @@ _SKILL_ALIASES: dict[str, tuple[str, ...]] = {
     "data visualization": (r"\bdata visuali[sz]ation\b", r"\bvisuali[sz]e data\b"),
     "data quality": (r"\bdata quality\b", r"\bquality of data\b"),
     "problem solving": (r"\bproblem.solving\b", r"\bsolve problems\b"),
+    # Software, cloud and AI skills, so software roles are judged on more than one or two words.
+    "typescript": (r"\btypescript\b",),
+    "react": (r"\breact(?:\.?js)?\b(?! to)",),
+    "angular": (r"\bangular(?:\.?js)?\b",),
+    "vue": (r"\bvue(?:\.?js)?\b",),
+    "node.js": (r"\bnode\.?js\b",),
+    "html/css": (r"\bhtml5?\b", r"\bcss3?\b"),
+    "c++": (r"(?<![\w+])c\+\+",),
+    "c#": (r"(?<!\w)c#",),
+    "go": (r"\bgolang\b", r"\bgo \(golang\)"),
+    "kotlin": (r"\bkotlin\b",),
+    "spring boot": (r"\bspring(?: boot| framework)\b",),
+    "django": (r"\bdjango\b",),
+    "flask": (r"\bflask\b",),
+    "fastapi": (r"\bfastapi\b",),
+    "rest api": (r"\brest(?:ful)? (?:apis?|services?|web services?)\b",),
+    "microservices": (r"\bmicro.?services?\b",),
+    "git": (r"\bgit\b", r"\bgithub\b", r"\bgitlab\b"),
+    "linux": (r"\blinux\b", r"\bunix\b"),
+    "docker": (r"\bdocker\b", r"\bcontaineri[sz](?:ed|ation)\b"),
+    "kubernetes": (r"\bkubernetes\b", r"\bk8s\b"),
+    "aws": (r"\baws\b", r"\bamazon web services\b"),
+    "azure": (r"\bazure\b",),
+    "gcp": (r"\bgcp\b", r"\bgoogle cloud\b"),
+    "terraform": (r"\bterraform\b", r"\binfrastructure as code\b"),
+    "ci/cd": (r"\bci ?/ ?cd\b", r"\bcontinuous (?:integration|delivery|deployment)\b"),
+    "postgresql": (r"\bpostgres(?:ql)?\b",),
+    "mysql": (r"\bmysql\b",),
+    "mongodb": (r"\bmongo(?:db)?\b",),
+    "nosql": (r"\bnosql\b",),
+    "software testing": (r"\b(?:unit|integration|automated|automation|end.to.end) test(?:s|ing)?\b", r"\btest.driven\b"),
+    "agile": (r"\bagile\b", r"\bscrum\b"),
+    "deep learning": (r"\bdeep learning\b", r"\bneural networks?\b"),
+    "pytorch": (r"\bpytorch\b",),
+    "tensorflow": (r"\btensorflow\b", r"\bkeras\b"),
+    "scikit-learn": (r"\bscikit.learn\b", r"\bsklearn\b"),
+    "nlp": (r"\bnlp\b", r"\bnatural language processing\b"),
+    "computer vision": (r"\bcomputer vision\b",),
+    "llm": (r"\bllms?\b", r"\blarge language models?\b", r"\bgen(?:erative)? ?ai\b"),
+    "spark": (r"\b(?:apache )?spark\b", r"\bpyspark\b"),
+    "airflow": (r"\bairflow\b",),
+    "etl": (r"\betl\b", r"\belt\b", r"\bdata pipelines?\b"),
+    "data modelling": (r"\bdata modell?ing\b",),
 }
 
 
@@ -150,8 +195,12 @@ class SingaporeJobMatcher:
 
         reasons: list[str] = []
         rw, sw, pw, lw, ew = self.policy.weights
-        role_points = round(rw * role_overlap)
-        skill_ratio = (2 * len(required & candidate_skills) + len(preferred & candidate_skills)) / max(1, 2 * len(required) + len(preferred))
+        # The agent is for entry-level candidates: a senior title keeps only part of the title points.
+        senior_title = bool(_SENIOR_TITLE.search(_norm(job.title)))
+        role_points = round(rw * role_overlap * (SENIOR_ROLE_FACTOR if senior_title else 1))
+        # A posting where only one or two skills are recognised says little about fit, so the
+        # ratio is taken over at least MIN_SKILL_BASIS (three required skills): 1 of 1 is not full marks.
+        skill_ratio = (2 * len(required & candidate_skills) + len(preferred & candidate_skills)) / max(MIN_SKILL_BASIS, 2 * len(required) + len(preferred))
         skill_points = round(sw * skill_ratio)
         area = _norm(self.policy.preferred_area)
         area_match = not area or bool(re.search(r"(?<!\w)" + re.escape(area) + r"(?!\w)", location))
@@ -163,7 +212,8 @@ class SingaporeJobMatcher:
         experience_points = round(ew * experience_base / 10)
         score = role_points + skill_points + salary_points + location_points + experience_points
         reasons.append(f"综合匹配评分：{score}/100（模式 {self.policy.mode}；职位 {rw} + 技能 {sw} + 薪酬 {pw} + 地点 {lw} + 经验 {ew}；不代表录用概率）")
-        reasons.append(f"职位名称匹配：{role_points}/{rw}（职业类别相关度 {role_overlap:.0%}）")
+        level = f"；{SENIOR_ROLE_NOTE}" if senior_title else ""
+        reasons.append(f"职位名称匹配：{role_points}/{rw}（职业类别相关度 {role_overlap:.0%}{level}）")
         reasons.append(f"已确认技能匹配：{skill_points}/{sw}（{len(skill_hits)}/{len(job_skills)} 项；匹配：{', '.join(skill_hits) or '无'}）")
         reasons.append(f"地点匹配：{location_points}/{lw}（{'基础地点未知，需核实' if location_unknown else ('符合偏好' if area_match else '仅符合基础地点，具体区域未匹配或未知')}）")
         reasons.append(f"经验/级别匹配：{experience_points}/{ew}（{experience_note}）")
@@ -247,6 +297,11 @@ class SingaporeJobMatcher:
 
 _SENIORITY_TOKENS = {"junior", "graduate", "entry", "level", "senior", "sr", "lead", "principal", "staff", "head", "director", "manager"}
 _SENIOR_TITLE_TOKENS = {"senior", "sr", "lead", "principal", "staff", "head", "director"}
+MIN_SKILL_BASIS = 6
+# A senior word in the title, unless it is one side of a "Senior/ Engineer" either-level title.
+_SENIOR_TITLE = re.compile(r"\b(?:senior|sr|lead|principal|staff|head|director)\b(?!\s*/)")
+SENIOR_TITLE_NOTE = "标题是 Senior、Lead 等高级职位，对初级求职者偏高"
+SENIOR_ROLE_NOTE = "高级职位按 75% 计"
 
 def _role_fit(role: str, title: str, description: str) -> float:
     target = _norm(role)
@@ -261,8 +316,61 @@ def _role_fit(role: str, title: str, description: str) -> float:
         if re.search(r"\bbusiness analyst\b", title) and re.search(r"\b(?:analys[ez]e? (?:operational )?data|data analysis|analytics|dashboards?|sql)\b", _norm(description)):
             return .65
         return 0
+    for target_pattern, levels in _ROLE_FAMILIES:
+        if re.search(target_pattern, target):
+            fit = next((fit for fit, pattern in levels if re.search(pattern, title)), 0)
+            # A close relative that is really a manager or strategy post is not a match;
+            # the role named outright (e.g. "Software Engineer (... Strategy)") still is.
+            if fit < 1 and _NOT_A_HANDS_ON_ROLE.search(title):
+                return 0
+            return fit
     core = _tokens(role) - _SENIORITY_TOKENS
     return 1.0 if core and core <= _tokens(title) else 0.0
+
+
+# Graded title rules for the roles offered in the web form. Each target maps to
+# (fit, title pattern) pairs checked in order: the role itself, then close relatives.
+_ENGINEER = r"\b(?:engineer(?:ing)?|developer)\b"
+_AI_WORD = r"\b(?:ai|ml|mlops|llm|machine learning|vision.ai|agentic|computer vision|nlp)\b"
+
+
+def _both(a: str, b: str) -> str:
+    """Pattern for a title that contains both a and b, in either order."""
+    return rf"{a}.*{b}|{b}.*{a}"
+
+
+_ROLE_FAMILIES: tuple[tuple[str, tuple[tuple[float, str], ...]], ...] = (
+    (r"\bdata scien(?:tist|ce)\b", (
+        (1.0, r"\bdata scien(?:tist|ce)\b"),
+        (.75, r"\b(?:machine learning|ml|ai) (?:scientist|researcher)\b|\bresearch scientist\b|\bmachine learning engineer\b"),
+    )),
+    (r"\bdata engineer", (
+        (1.0, r"\bdata engineer(?:ing)?\b"),
+        (.75, r"\b(?:data platform|big data|etl|analytics|data acquisition) engineer\b|\bdata architect\b"),
+        (.6, _both(r"\b(?:big )?data\b(?! cent(?:re|er)| security)", _ENGINEER)),
+    )),
+    (r"\b(?:ai|machine learning|ml) engineer\b", (
+        (1.0, r"\b(?:ai|machine learning|ml)(?: software)? (?:engineer|developer)\b|"
+              + _both(r"\bengineer\b", r"\b(?:ai|ml|machine learning) engineering\b")),
+        (.75, _both(_AI_WORD, _ENGINEER) + r"|\bdata scientist\b"),
+    )),
+    (r"\bcloud engineer\b", (
+        (1.0, r"\bcloud (?:infra(?:structure)? |platform )?engineer\b"),
+        (.75, r"\b(?:devops|devsecops|site reliability) engineer\b|\bsre\b|" + _both(r"\bcloud\b", _ENGINEER)),
+        (.6, r"\b(?:platform|containers? platform|infrastructure|infra) engineer\b"),
+    )),
+    (r"\bsoftware (?:engineer|developer)\b", (
+        (1.0, r"\bsoftware (?:development |qa |test )?(?:engineer|developer)\b"),
+        (.75, r"\b(?:full.?stack|back.?end|front.?end|web|mobile app|application|ai) (?:engineer|developer)\b"
+              r"|\bdeveloper\b|" + _both(r"\bengineer\b", r"\bsoftware\b")),
+    )),
+)
+# Titles that name an engineering area but are not a hands-on engineering job.
+_NOT_A_HANDS_ON_ROLE = re.compile(
+    r"\b(?:product manager|programme manager|program manager|business development|lecturer|director|strategy|governance)\b"
+)
+# Share of the title points kept when the title is above entry level.
+SENIOR_ROLE_FACTOR = .75
 
 
 def _minimum_years(description: str) -> int | None:
@@ -293,6 +401,9 @@ def _requirement_skills(description: str) -> tuple[set[str], set[str]]:
 
 
 def _experience_fit(role: str, title: str, description: str) -> tuple[int, str]:
+    # The agent is for entry-level candidates, so a senior title earns no level points.
+    if _SENIOR_TITLE.search(_norm(title)):
+        return 0, SENIOR_TITLE_NOTE
     years = _minimum_years(description)
     if years is not None:
         return (10, "明确要求 0–2 年经验") if years <= 2 else (5, f"要求至少 {years} 年经验，需核实")

@@ -516,6 +516,7 @@ _EXPERIENCE_NOTES_EN = {
     "明确要求 0–2 年经验": "asks for 0–2 years",
     "初级或应届岗位信号": "entry-level or graduate role",
     "未找到明确经验年限，按中性分处理": "no years stated, so a neutral score",
+    "标题是 Senior、Lead 等高级职位，对初级求职者偏高": "a Senior, Lead or similar title, above entry level",
 }
 _LOCATION_NOTES_EN = {
     "基础地点未知，需核实": "location not stated; please check",
@@ -576,6 +577,8 @@ _UI_EN_PATTERNS = tuple((re.compile(p), r) for p, r in (
     (r"综合匹配评分：(\d+)/100（模式 (\w+)；职位 (\d+) \+ 技能 (\d+) \+ 薪酬 (\d+) \+ 地点 (\d+) \+ 经验 (\d+)；不代表录用概率）",
      r"Overall match score: \1/100 (mode \2; role \3 + skills \4 + salary \5 + location \6 + experience \7; not a hiring probability)"),
     (r"职位名称匹配：(\d+)/(\d+)（职业类别相关度 (\d+%)）", r"Role title match: \1/\2 (role family relevance \3)"),
+    (r"职位名称匹配：(\d+)/(\d+)（职业类别相关度 (\d+%)；高级职位按 75% 计）",
+     r"Role title match: \1/\2 (role family relevance \3; senior title counted at 75%)"),
     (r"已确认技能匹配：(\d+)/(\d+)（(\d+)/(\d+) 项；匹配：(.*)）",
      lambda m: f"Confirmed skills match: {m[1]}/{m[2]} ({m[3]} of {m[4]} skills; matched: {'none' if m[5] == '无' else m[5]})"),
     (r"地点匹配：(\d+)/(\d+)（(.+?)）", lambda m: f"Location match: {m[1]}/{m[2]} ({_LOCATION_NOTES_EN.get(m[3], m[3])})"),
