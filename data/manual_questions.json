@@ -1,5 +1,8 @@
 {
-  "defaults": { "collected_by": "member-D", "collected_at": "2026-12-07" },
+  "defaults": {
+    "collected_by": "member-D",
+    "collected_at": "2026-12-07"
+  },
   "questions": [
     {
       "text": "Explain scaled dot-product attention and why the 1/sqrt(d_k) scaling factor matters.",
@@ -95,6 +98,231 @@
         "Replace dense FFN layers with multiple expert networks and a learned router",
         "Activate only top-k experts per token so total parameter count grows while per-token FLOPs remain constant"
       ]
+    },
+    {
+      "text": "How would you design an email spam detector?",
+      "dimension": "technical",
+      "company": "JPMorganChase",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (JPMorganChase Data Analyst Interview Questions)",
+      "url": "https://www.glassdoor.com/Interview/JPMorganChase-Data-Analyst-Interview-Questions-EI_IE5224839.0,13_KO14,26.htm",
+      "reference_points": [
+        "Frame as a binary classification problem: spam vs. not spam.",
+        "Discuss feature engineering (sender reputation, keyword frequency, email metadata).",
+        "Mention model choice (Naive Bayes, logistic regression, or gradient boosting).",
+        "Address evaluation metrics: precision/recall trade-off, false positive cost."
+      ]
+    },
+    {
+      "text": "Describe a time when you worked under pressure or had to solve a challenging problem.",
+      "dimension": "behavioral",
+      "company": "JPMorganChase",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (JPMorganChase Data Analyst Interview Questions)",
+      "url": "https://www.glassdoor.com/Interview/JPMorganChase-Data-Analyst-Interview-Questions-EI_IE5224839.0,13_KO14,26.htm",
+      "reference_points": [
+        "Use STAR format.",
+        "Highlight the pressure source (deadline, ambiguity, stakeholder conflict).",
+        "Focus on your actions and the measurable outcome."
+      ]
+    },
+    {
+      "text": "If you had a million pounds how would you invest it?",
+      "dimension": "situational",
+      "company": "JPMorganChase",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (J.P. Morgan Data Analyst Interview Questions)",
+      "url": "https://www.glassdoor.com/Interview/J-P-Morgan-Data-Analyst-Interview-Questions-EI_IE145.0,10_KO11,23.htm",
+      "reference_points": [
+        "Show structured thinking: risk tolerance, time horizon, diversification.",
+        "Mention asset classes (equities, bonds, cash, alternatives).",
+        "Connect to the role: demonstrate commercial awareness and comfort with financial concepts."
+      ]
+    },
+    {
+      "text": "Why JPMorgan?",
+      "dimension": "motivational",
+      "company": "JPMorganChase",
+      "role": "Data Analyst",
+      "platform": "Glassdoor (JPMorganChase Data Analyst Interview Questions)",
+      "url": "https://www.glassdoor.com/Interview/JPMorganChase-Data-Analyst-Interview-Questions-EI_IE5224839.0,13_KO14,26.htm",
+      "reference_points": [
+        "Mention specific aspects of JPMorgan's data culture, scale, or recent initiatives.",
+        "Connect your background to the firm's needs.",
+        "Avoid generic praise; name something concrete from your research."
+      ]
+    },
+    {
+      "text": "Have you ever done ETL?",
+      "dimension": "technical",
+      "company": "Voodoo",
+      "role": "Senior Data Analyst",
+      "platform": "Glassdoor (Voodoo Senior Data Analyst Interview Questions)",
+      "url": "https://www.glassdoor.com/Interview/Voodoo-Senior-Data-Analyst-Interview-Questions-EI_IE1889746.0,6_KO7,26.htm",
+      "reference_points": [
+        "Describe a concrete ETL pipeline you built or maintained.",
+        "Name tools (Airflow, dbt, custom scripts) and data volume.",
+        "Mention data quality checks and error handling."
+      ]
+    },
+    {
+      "text": "How would you approach A/B testing a feature when 50% of revenue is brought by 1-2% of the users?",
+      "dimension": "situational",
+      "company": "Voodoo",
+      "role": "Senior Data Analyst",
+      "platform": "Glassdoor (Voodoo Senior Data Analyst Interview Questions)",
+      "url": "https://www.glassdoor.com/Interview/Voodoo-Senior-Data-Analyst-Interview-Questions-EI_IE1889746.0,6_KO7,26.htm",
+      "reference_points": [
+        "Address the skew: ensure the high-value segment is properly represented in both arms.",
+        "Consider stratified randomization or separate analysis for the whale segment.",
+        "Discuss metric choice: revenue per user vs. conversion, and guardrail metrics.",
+        "Watch for variance inflation due to heavy-tail revenue distribution."
+      ]
+    },
+    {
+      "text": "What is one project you would like to prioritise to work on?",
+      "dimension": "motivational",
+      "company": "Voodoo",
+      "role": "Senior Data Analyst",
+      "platform": "Glassdoor (Voodoo Senior Data Analyst Interview Questions)",
+      "url": "https://www.glassdoor.com/Interview/Voodoo-Senior-Data-Analyst-Interview-Questions-EI_IE1889746.0,6_KO7,26.htm",
+      "reference_points": [
+        "Pick a project that aligns with Voodoo's monetization or user acquisition focus.",
+        "Explain why it matters to the business.",
+        "Connect it to your skills and what you'd want to learn."
+      ]
+    },
+        {
+      "text": "What's COPPA?",
+      "dimension": "technical",
+      "company": "Pluto TV",
+      "role": "BI Data Analyst",
+      "platform": "Glassdoor BI Analyst Aggregate Page (Candidate specified 'Interviewed at Pluto TV')",
+      "url": "https://www.glassdoor.sg/Interview/bi-analyst-interview-questions-SRCH_KO0,10.htm",
+      "reference_points": [
+        "Children's Online Privacy Protection Act (COPPA)",
+        "Regulates the collection of personal information from children under 13 in the US",
+        "Crucial compliance knowledge for ad tech and media companies handling user data"
+      ]
+    },
+    {
+      "text": "What's UUID/idfa/VAST tag?",
+      "dimension": "technical",
+      "company": "Pluto TV",
+      "role": "BI Data Analyst",
+      "platform": "Glassdoor BI Analyst Aggregate Page (Candidate specified 'Interviewed at Pluto TV')",
+      "url": "https://www.glassdoor.sg/Interview/bi-analyst-interview-questions-SRCH_KO0,10.htm",
+      "reference_points": [
+        "UUID: Universally Unique Identifier for unique tracking",
+        "IDFA: Identifier for Advertisers (Apple's device tracking identifier)",
+        "VAST: Video Ad Serving Template (XML schema standard for video ad delivery)"
+      ]
+    },
+    {
+      "text": "What's confidence interval?",
+      "dimension": "technical",
+      "company": "Pluto TV",
+      "role": "BI Data Analyst",
+      "platform": "Glassdoor BI Analyst Aggregate Page (Candidate specified 'Interviewed at Pluto TV')",
+      "url": "https://www.glassdoor.sg/Interview/bi-analyst-interview-questions-SRCH_KO0,10.htm",
+      "reference_points": [
+        "A range of values derived from sample data that likely contains the true population parameter",
+        "Typically calculated with a specified confidence level (e.g., 95%)",
+        "Accounts for sampling variability and margin of error"
+      ]
+    },
+    {
+      "text": "What's t-test?",
+      "dimension": "technical",
+      "company": "Pluto TV",
+      "role": "BI Data Analyst",
+      "platform": "Glassdoor BI Analyst Aggregate Page (Candidate specified 'Interviewed at Pluto TV')",
+      "url": "https://www.glassdoor.sg/Interview/bi-analyst-interview-questions-SRCH_KO0,10.htm",
+      "reference_points": [
+        "Statistical hypothesis test used to compare the means of two groups",
+        "Determines if differences between groups are statistically significant",
+        "Commonly used in A/B testing and product experimentation"
+      ]
+    },
+    {
+      "text": "What is this SQL query doing?",
+      "dimension": "technical",
+      "company": "Pluto TV",
+      "role": "BI Data Analyst",
+      "platform": "Glassdoor BI Analyst Aggregate Page (Candidate specified 'Interviewed at Pluto TV')",
+      "url": "https://www.glassdoor.sg/Interview/bi-analyst-interview-questions-SRCH_KO0,10.htm",
+      "reference_points": [
+        "Requires explaining the logic of a given SQL query",
+        "Tests understanding of joins, aggregations, window functions, or subqueries",
+        "Candidate should break down the execution step-by-step and explain the business logic"
+      ]
+    },
+    {
+      "text": "Give me an example that you promised to finish a task by a certain date but you failed to finish it on time.",
+      "dimension": "behavioral",
+      "company": "Pluto TV",
+      "role": "BI Data Analyst",
+      "platform": "Glassdoor BI Analyst Aggregate Page (Candidate specified 'Interviewed at Pluto TV')",
+      "url": "https://www.glassdoor.sg/Interview/bi-analyst-interview-questions-SRCH_KO0,10.htm",
+      "reference_points": [
+        "Use STAR method (Situation, Task, Action, Result)",
+        "Focus on accountability, transparent communication, and lessons learned",
+        "Demonstrate how you mitigated the impact and prevented future occurrences"
+      ]
+    },
+    {
+      "text": "50,000 shoppers with 0.5% conversion rate for a $250 chair. Wayfair makes 27% profit. Next 50,000 get 10% discount. What conversion rate must they achieve to match previous profits?",
+      "dimension": "technical",
+      "company": "Wayfair",
+      "role": "Business Intelligence Analyst",
+      "platform": "Glassdoor Broomfield BI Analyst Interview Page",
+      "url": "https://www.glassdoor.com/Interview/Broomfield-BI-Analyst-Interview-Questions-EI_IE10924.0,10_IC1154722_KO11,21.htm",
+      "reference_points": [
+        "Calculate baseline profit: 50,000 * 0.5% * $250 * 27%",
+        "Account for 10% discount reducing per-unit profit to $250 * 90% * 27%",
+        "Solve for required conversion rate to match baseline profit"
+      ]
+    },
+    {
+      "text": "Describe the different parts of an SQL statement",
+      "dimension": "technical",
+      "company": "Wayfair",
+      "role": "Business Intelligence Analyst",
+      "platform": "Glassdoor Broomfield BI Analyst Interview Page",
+      "url": "https://www.glassdoor.com/Interview/Broomfield-BI-Analyst-Interview-Questions-EI_IE10924.0,10_IC1154722_KO11,21.htm",
+      "reference_points": [
+        "Clauses: SELECT, FROM, WHERE, GROUP BY, HAVING, ORDER BY",
+        "Explain execution order: FROM → WHERE → GROUP BY → HAVING → SELECT → ORDER BY"
+      ]
+    },
+    {
+      "text": "What is a clustered/non-clustered index?",
+      "dimension": "technical",
+      "company": "Wayfair",
+      "role": "Business Intelligence Analyst",
+      "platform": "Glassdoor Broomfield BI Analyst Interview Page",
+      "url": "https://www.glassdoor.com/Interview/Broomfield-BI-Analyst-Interview-Questions-EI_IE10924.0,10_IC1154722_KO11,21.htm",
+      "reference_points": [
+        "Clustered index defines physical storage order of table rows; only one per table",
+        "Non-clustered index is a separate structure with pointers to data rows; multiple allowed",
+        "Trade-off: faster reads vs additional storage and write overhead"
+      ]
+    },
+    {
+      "text": "Difference between inner join and outer join?",
+      "dimension": "technical",
+      "company": "Wayfair",
+      "role": "Business Intelligence Analyst",
+      "platform": "Glassdoor Broomfield BI Analyst Interview Page",
+      "url": "https://www.glassdoor.com/Interview/Broomfield-BI-Analyst-Interview-Questions-EI_IE10924.0,10_IC1154722_KO11,21.htm",
+      "reference_points": [
+        "Inner join returns only rows with matching keys in both tables",
+        "Outer join returns all rows from one or both tables, filling unmatched columns with NULL"
+      ]
     }
+
+
+
+
   ]
 }
