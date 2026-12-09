@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 from career_agent.demo_adapters import DEMO_MATCHES, DEMO_PROFILE
 from career_agent.interview import ManualImportSource
 from career_agent.interview.engine import _feedback
-from career_agent.interview.evaluator import LLMAnswerEvaluator
+from career_agent.interview.evaluator import FEEDBACK_LANGUAGE, LLMAnswerEvaluator
 
 TEXT = """
 Q: How would you validate a SQL query behind a weekly dashboard?
@@ -44,6 +44,19 @@ class LLMGradingTests(unittest.TestCase):
         self.assertEqual(set(result.missing), {"approach", "detail"})
         self.assertIn("讲清了先比对总数再查重复的顺序。", result.strengths)
         self.assertIn("Graded by: AI", _feedback(result))
+
+    def test_feedback_language_follows_the_page(self):
+        self.client.complete_json.return_value = judged(dict.fromkeys(TECH_ASPECTS, True))
+        self.grader.evaluate(TECH, ("I would compare totals with SQL.",), FACTS, JOB)
+        self.assertIn("feedback in Simplified Chinese", self.client.complete_json.call_args.args[0])
+        token = FEEDBACK_LANGUAGE.set("English")
+        try:
+            self.grader.evaluate(TECH, ("I would compare totals with SQL.",), FACTS, JOB)
+        finally:
+            FEEDBACK_LANGUAGE.reset(token)
+        system = self.client.complete_json.call_args.args[0]
+        self.assertIn("feedback in English", system)
+        self.assertNotIn("Chinese that refers", system)
 
     def test_masks_contact_details_and_sends_no_cv_facts(self):
         self.client.complete_json.return_value = judged(dict.fromkeys(TECH_ASPECTS, True))

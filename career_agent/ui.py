@@ -30,6 +30,7 @@ from career_agent.contracts import (
 from career_agent.demo_adapters import DEMO_PROFILE
 from career_agent.integration import IntegrationError, load_adapters
 from career_agent.llm import get_llm
+from career_agent.interview.evaluator import FEEDBACK_LANGUAGE
 from career_agent.polishing import NOTE_PREFIX
 from career_agent.profile_intake import ResumeReadError, extract_facts, read_resume
 from career_agent.storage import SQLiteHistory
@@ -463,17 +464,190 @@ _UI_EN.update({
 })
 
 
+_UI_EN.update({
+    # Copy that was missing or only partly translated
+    "暂未匹配到岗位要求的技能": "No required skills matched yet",
+    "按规则计算，不代表录用概率": "Rule-based score; not a hiring probability",
+    "已选定": "Selected",
+    "当前岗位　": "Current Job　",
+    "Agent 已完成，等你决定下一步": "Agent finished. Choose what to do next.",
+    "未配置 OpenAI，保留原句，没有改写。": "OpenAI is not configured, so the original wording was kept.",
+    "未安装 OpenAI SDK，保留原句。": "The OpenAI SDK is not installed, so the original wording was kept.",
+    "模型暂时不可用，保留原句。可以稍后点「重新润色」再试。":
+        "The model is unavailable right now, so the original wording was kept. Try “Tailor Again” later.",
+    "你的经历和这个岗位没有对得上的关键词，先放了第一条经历，请确认它是否相关。":
+        "None of your experience shares keywords with this job, so the first item was used. Please check it is relevant.",
+    # B: gaps shown on the job card
+    "职位级别或经验要求需要人工确认": "Check the seniority or experience requirement yourself",
+    "基础工作地点未知，资格待核实": "Work location not stated; check eligibility",
+    "具体工作区域未知，需核实": "Work area not stated; please check",
+    "岗位明确要求新加坡公民身份；当前档案未确认，须人工核实":
+        "The job requires Singapore citizenship, which your profile does not confirm. Please check.",
+    "岗位要求工作许可；当前档案未确认": "The job requires work authorisation, which your profile does not confirm",
+    "签证担保未知：需要向雇主确认": "Visa sponsorship not stated: ask the employer",
+    "数据来源：模拟职位（非真实招聘）": "Source: simulated job (not a real vacancy)",
+    "签证资格：未知（招聘信息未明确说明是否提供签证担保）": "Visa: unknown (the posting does not say whether it sponsors visas)",
+    "签证资格：符合（招聘信息明确提供签证担保）": "Visa: eligible (the posting offers visa sponsorship)",
+    "签证信息：岗位明确不提供签证担保": "Visa: the posting says it does not sponsor visas",
+    "签证信息：岗位明确提供签证担保": "Visa: the posting offers visa sponsorship",
+    "请先在「选择岗位」选定一个岗位。": "Please select a job in “Select Job” first.",
+    "（跳过了这次追问）": "(follow-up skipped)",
+    "**🔁 追问**": "**🔁 Follow-up**",
+    # Interview feedback for a near-empty answer, from interview/evaluator.py
+    "回答几乎没有实质内容。": "The answer has almost no content.",
+    "按步骤讲一次：用了什么工具、做了哪几步、怎么确认结果是对的。":
+        "Walk through it step by step: which tools you used, what you did, and how you checked the result.",
+    "挑一段真实经历，按情境、任务、行动、结果的顺序讲一次。":
+        "Pick a real experience and tell it in order: Situation, Task, Action, Result.",
+    # Resume upload errors from profile_intake.py
+    "文件超过 10MB，请压缩后再上传。": "The file is over 10 MB. Please compress it and upload again.",
+    "暂不支持旧版 .doc 文件，请在 Word 里另存为 .docx 或 PDF 后再上传。":
+        "Old .doc files are not supported. Save it as .docx or PDF in Word, then upload again.",
+    "只支持 PDF 和 Word（.docx）文件。": "Only PDF and Word (.docx) files are supported.",
+    "没有读到文字。如果是扫描版或图片 PDF，请改用下方「直接粘贴文字」。":
+        "No text was found. For a scanned or image PDF, paste the text below instead.",
+    "这个 PDF 设置了密码，请去掉密码后再上传。": "This PDF is password-protected. Remove the password and upload again.",
+    "PDF 文件无法打开，可能已损坏。": "The PDF cannot be opened; it may be damaged.",
+    "Word 文件无法打开，可能已损坏，或不是 .docx 格式。": "The Word file cannot be opened; it may be damaged or not a .docx file.",
+})
+
+_DIMENSIONS_EN = {"技术": "Technical", "行为": "Behavioral", "情景": "Situational", "动机": "Motivation", "通用": "General"}
+_EXPERIENCE_NOTES_EN = {
+    "明确要求 0–2 年经验": "asks for 0–2 years",
+    "初级或应届岗位信号": "entry-level or graduate role",
+    "未找到明确经验年限，按中性分处理": "no years stated, so a neutral score",
+}
+_LOCATION_NOTES_EN = {
+    "基础地点未知，需核实": "location not stated; please check",
+    "符合偏好": "matches your preference",
+    "仅符合基础地点，具体区域未匹配或未知": "city matches; area not matched or not stated",
+}
+
+
+def _join_numbers(text: str) -> str:
+    return text.replace("、", ", ")
+
+
+# Whole sentences with numbers or names in them, applied before the phrase list above.
+_UI_EN_PATTERNS = tuple((re.compile(p), r) for p, r in (
+    # Agent and workflow
+    (r"「([^」]+)」没有完成", r"“\1” could not be completed"),
+    (r"(\S+?)超时了，请重试。", r"\1 timed out. Please try again."),
+    (r"(\S+?)返回的结果不能用，请重试。", r"\1 returned an unusable result. Please try again."),
+    (r"找到 (\d+) 个匹配岗位", r"Found \1 matching jobs"),
+    (r"润色了 (\d+) 条简历要点，(\d+) 条保留原句，每条都标了经历依据",
+     r"Tailored \1 resume bullet points and kept \2 in the original wording, each linked to its evidence"),
+    (r"润色了 (\d+) 条简历要点，每条都标了经历依据", r"Tailored \1 resume bullet points, each linked to its evidence"),
+    (r"整理了 (\d+) 条简历要点（未改写，保留原句），每条都标了经历依据",
+     r"Prepared \1 resume bullet points in the original wording (not rewritten), each linked to its evidence"),
+    (r"整理了 (\d+) 条简历要点（改写都没通过核实，保留原句），每条都标了经历依据",
+     r"Prepared \1 resume bullet points in the original wording (no rewrite passed the checks), each linked to its evidence"),
+    (r"去「([^」]+)」", r"Go to “\1”"),
+    # Resume tailoring
+    (r"Agent 从你的 (\d+) 条经历里，挑出了和「(.+?)」最相关的 (\d+) 条。",
+     r"From your \1 experience items, the Agent picked the \3 most relevant to “\2”. "),
+    (r"已重新润色，生成了第 (\d+) 版。", r"Tailored again as version \1."),
+    (r"🕘 历史版本（共 (\d+) 版）", r"🕘 Version History (\1 versions)"),
+    (r"未关联（这个岗位有 (\d+) 版）", r"Not linked (this job has \1 versions)"),
+    (r"第 (\d+) 条的改写没有通过核实（可能改了数字或加了原文没有的内容），已保留原句。",
+     r"The rewrite of item \1 failed the checks (it may have changed a number or added something new), so the original was kept."),
+    (r"第 (\d+) 版", r"Version \1"),
+    # Interview
+    (r"第 (\d+) / (\d+) 题", r"Question \1 of \2"),
+    (r"（第 ([\d、]+) 题）", lambda m: f"(Question {_join_numbers(m[1])})"),
+    (r"第 (\d+) 题", r"Question \1"),
+    (r"(技术|行为|情景|动机|通用)题", lambda m: f"{_DIMENSIONS_EN[m[1]]} question"),
+    (r"(Technical|Behavioral|Situational|Motivation|General)题", lambda m: m[1] + " question"),
+    (r"批改：(\d+) / 4 分", r"Score: \1 / 4"),
+    (r"逐题回顾（共 (\d+) 题）", r"Question-by-Question Review (\1 questions)"),
+    (r"🕘 这个岗位的历史面试报告（共 (\d+) 次）", r"🕘 Previous Interview Reports for This Job (\1)"),
+    (r"第 (\d+) 次 · ", r"Round \1 · "),
+    (r"最近一次 \*\*(\d+)/100\*\*（共 (\d+) 次）", r"Most recent **\1/100** (\2 rounds)"),
+    # Application tracking
+    (r"已更新为「([^」]+)」。", r"Updated to “\1”."),
+    (r"已设好 (\S+) 跟进提醒，可以在卡片上修改。", r"Follow-up reminder set for \1. You can change it on the card."),
+    (r"(\d{4}-\d{2}-\d{2}) 会提醒你跟进。", r" You will be reminded to follow up on \1."),
+    (r"已登记「(.+?)」：(.+?)。", r"Tracked “\1”: \2."),
+    (r"（已过 (\d+) 天）", r"(\1 days overdue)"),
+    (r"今天（(.+?)）", r"Today (\1)"),
+    (r"（还有 (\d+) 天）", r"(in \1 days)"),
+    (r"跟进日期改为 (\S+)。", r"Follow-up date changed to \1."),
+    # B: match reasons and gaps
+    (r"综合匹配评分：(\d+)/100（模式 (\w+)；职位 (\d+) \+ 技能 (\d+) \+ 薪酬 (\d+) \+ 地点 (\d+) \+ 经验 (\d+)；不代表录用概率）",
+     r"Overall match score: \1/100 (mode \2; role \3 + skills \4 + salary \5 + location \6 + experience \7; not a hiring probability)"),
+    (r"职位名称匹配：(\d+)/(\d+)（职业类别相关度 (\d+%)）", r"Role title match: \1/\2 (role family relevance \3)"),
+    (r"已确认技能匹配：(\d+)/(\d+)（(\d+)/(\d+) 项；匹配：(.*)）",
+     lambda m: f"Confirmed skills match: {m[1]}/{m[2]} ({m[3]} of {m[4]} skills; matched: {'none' if m[5] == '无' else m[5]})"),
+    (r"地点匹配：(\d+)/(\d+)（(.+?)）", lambda m: f"Location match: {m[1]}/{m[2]} ({_LOCATION_NOTES_EN.get(m[3], m[3])})"),
+    (r"经验/级别匹配：(\d+)/(\d+)（要求至少 (\d+) 年经验，需核实）",
+     r"Experience / level match: \1/\2 (asks for at least \3 years; please check)"),
+    (r"经验/级别匹配：(\d+)/(\d+)（(.+?)）",
+     lambda m: f"Experience / level match: {m[1]}/{m[2]} ({_EXPERIENCE_NOTES_EN.get(m[3], m[3])})"),
+    (r"薪酬匹配：(\d+)/(\d+)（目标 SGD (\S+?)；未知，不给薪酬分）",
+     lambda m: f"Salary match: {m[1]}/{m[2]} (target SGD {'not set' if m[3] == '未设置' else m[3]}; salary not stated, so no points)"),
+    (r"薪酬匹配：(\d+)/(\d+)（目标 SGD (\S+?)；按明确月薪计算）",
+     lambda m: f"Salary match: {m[1]}/{m[2]} (target SGD {'not set' if m[3] == '未设置' else m[3]}; from the stated monthly salary)"),
+    (r"已知信息匹配度：([\d.]+%)（已确认 (\d+)/(\d+)）；信息覆盖率：(\d+%)",
+     r"Match on known information: \1 (confirmed \2/\3); information coverage: \4"),
+    (r"排序参考分：([\d.]+)/100（未知权重按中性估计；经典模式保留原排序）",
+     r"Ranking score: \1/100 (unknown factors count as neutral; classic mode keeps the original order)"),
+    (r"优先因素待核实：(.+)", lambda m: "Top-weighted factors to check: " + ", ".join(
+        {"职位": "role", "技能": "skills", "薪酬": "salary", "地点": "location", "经验": "experience"}.get(x.strip(), x)
+        for x in m[1].split(","))),
+    (r"证据追溯：匹配技能来自已确认事实 (.+)", r"Evidence: matched skills come from confirmed facts \1"),
+    (r"岗位要求但个人资料尚未确认的技能：(.+)", r"Required skills your profile does not show yet: \1"),
+    (r"加分技能尚未确认：(.+)", r"Nice-to-have skills not shown yet: \1"),
+    (r"薪资资格：未知（岗位未提供可核实的月薪；用户最低要求 SGD ([\d,]+)/月，需向雇主确认）",
+     r"Salary: unknown (no monthly salary stated; your minimum is SGD \1/month, ask the employer)"),
+    (r"薪资资格：符合（岗位明确月薪 SGD ([\d,]+)，达到最低要求 SGD ([\d,]+)/月）",
+     r"Salary: meets your minimum (stated SGD \1/month; minimum SGD \2/month)"),
+    (r"薪资信息：已知月薪 SGD ([\d,]+)（用户未设置最低薪资门槛）", r"Salary: SGD \1/month stated (no minimum set)"),
+    (r"薪资未知：无法判断是否达到最低要求 SGD ([\d,]+)/月", r"Salary not stated: cannot tell whether it meets SGD \1/month"),
+))
+
+# Phrases replaced inside longer copy, longest first. Short entries only match a whole string.
+_UI_EN_PHRASES = tuple(sorted(
+    ((zh, en) for zh, en in _UI_EN.items() if len(zh) >= 3),
+    key=lambda item: len(item[0]), reverse=True,
+))
+
+
+# Text the user or a job ad wrote (resume lines, job titles and descriptions, questions,
+# answers) is wrapped in this invisible mark so the translation never changes it.
+_RAW = "⁣"
+# Chinese punctuation left between translated parts, e.g. 「…」 around a job title.
+_FULL_WIDTH_PUNCTUATION = str.maketrans({
+    "。": ". ", "；": "; ", "：": ": ", "，": ", ", "、": ", ", "（": " (", "）": ")", "「": "“", "」": "”",
+})
+
+
+def _raw(text) -> str:
+    return f"{_RAW}{text}{_RAW}"
+
+
+def _translate(text: str) -> str:
+    if text in _UI_EN:
+        return _UI_EN[text]
+    for pattern, repl in _UI_EN_PATTERNS:  # whole sentences with numbers or names in them
+        text = pattern.sub(repl, text)
+    # Then known phrases, longest first so short ones do not break longer ones.
+    # One-character entries such as 无 only match a whole string, never part of a word.
+    for zh, en in _UI_EN_PHRASES:
+        text = text.replace(zh, en)
+    return text.translate(_FULL_WIDTH_PUNCTUATION).replace(". ”", ".”")
+
+
 def _t(value):
-    """Translate display copy only; internal stored values remain unchanged."""
+    """Translate display copy only; internal stored values and marked user text stay unchanged."""
     if not isinstance(value, str):
         return value
-    if st.session_state.get("ui_language", "中文") != "English":
+    english = st.session_state.get("ui_language", "中文") == "English"
+    if not english and _RAW not in value:
         return value
-    out = value
-    # Longest first avoids short phrases breaking longer translations.
-    for zh, en in sorted(_UI_EN.items(), key=lambda item: len(item[0]), reverse=True):
-        out = out.replace(zh, en)
-    return out
+    parts = value.split(_RAW)
+    if english:
+        parts[::2] = [_translate(p) if p else p for p in parts[::2]]
+    return "".join(parts)
 
 
 def _install_language_hooks() -> None:
@@ -481,7 +655,8 @@ def _install_language_hooks() -> None:
     from streamlit.delta_generator import DeltaGenerator
 
     method_names = (
-        "markdown", "title", "header", "subheader", "caption", "write",
+        # st.write is left out: it draws text through markdown, which is already translated.
+        "markdown", "title", "header", "subheader", "caption",
         "info", "success", "warning", "error", "button", "radio",
         "selectbox", "multiselect", "pills", "text_input", "text_area",
         "number_input", "date_input", "file_uploader", "download_button",
@@ -495,12 +670,13 @@ def _install_language_hooks() -> None:
 
         @wraps(original)
         def translated(self, *args, __original=original, **kwargs):
+            translate = st._career_agent_translate  # the current run's table, also after a code reload
             args = list(args)
             if args and isinstance(args[0], str):
-                args[0] = _t(args[0])
+                args[0] = translate(args[0])
             for key in ("label", "text", "help", "placeholder", "caption"):
                 if isinstance(kwargs.get(key), str):
-                    kwargs[key] = _t(kwargs[key])
+                    kwargs[key] = translate(kwargs[key])
             return __original(self, *args, **kwargs)
 
         translated._career_agent_i18n = True
@@ -510,6 +686,7 @@ def _install_language_hooks() -> None:
 def _install_streamlit_language_hooks() -> None:
     """Translate Streamlit module-level widget copy (not stored values/options)."""
     names = (
+        "markdown",
         "title", "header", "subheader", "caption", "info", "success", "warning",
         "error", "button", "radio", "selectbox", "multiselect", "pills",
         "text_input", "text_area", "number_input", "date_input", "file_uploader",
@@ -524,12 +701,13 @@ def _install_streamlit_language_hooks() -> None:
 
         @wraps(original)
         def translated(*args, __original=original, **kwargs):
+            translate = st._career_agent_translate
             args = list(args)
             if args and isinstance(args[0], str):
-                args[0] = _t(args[0])
+                args[0] = translate(args[0])
             for key in ("label", "text", "help", "placeholder", "caption"):
                 if isinstance(kwargs.get(key), str):
-                    kwargs[key] = _t(kwargs[key])
+                    kwargs[key] = translate(kwargs[key])
             return __original(*args, **kwargs)
 
         translated._career_agent_i18n = True
@@ -547,8 +725,26 @@ def _render_language_switcher() -> None:
         selection_mode="single",
         label_visibility="collapsed",
     )
+    # Streamlit runs this file afresh on each rerun; the hooks are installed once, so they
+    # look up the translator here instead of keeping the first run's.
+    st._career_agent_translate = _t
+    # AI interview feedback is written in the language the page is shown in.
+    FEEDBACK_LANGUAGE.set("English" if st.session_state.get("ui_language") == "English" else "Simplified Chinese")
     _install_language_hooks()
     _install_streamlit_language_hooks()
+
+def _keep_choice(key: str) -> bool:
+    """Set a choice widget's value again so its selection is redrawn in the current language.
+
+    Streamlit matches a radio or select box selection by the text it shows, so after a language
+    switch the old selection no longer matches the translated options. Returns True when the
+    widget already has a value, so callers pass no starting index.
+    """
+    if key in st.session_state:
+        st.session_state[key] = st.session_state[key]
+        return True
+    return False
+
 
 def _label(value: object, labels: dict[str, str]) -> str:
     return _t(labels.get(str(value), str(value)))
@@ -593,6 +789,16 @@ def _load_cached_profile() -> ConfirmedProfile | None:
 
 def _is_demo_profile(profile: ConfirmedProfile | None) -> bool:
     return profile is not None and profile.candidate_id == DEMO_PROFILE.candidate_id
+
+
+def _candidate_id_for(profile: ConfirmedProfile | None, facts) -> str:
+    """Keep the user's ID, but leave the sample ID once the experience is no longer the sample's.
+
+    Otherwise a resume uploaded after trying the sample profile is still labelled as the sample.
+    """
+    if profile is None or (_is_demo_profile(profile) and tuple(facts) != DEMO_PROFILE.facts):
+        return _local_candidate_id()
+    return profile.candidate_id
 
 
 def _save_cached_profile(profile: ConfirmedProfile) -> None:
@@ -846,11 +1052,11 @@ def _run_agent(workflow: CareerWorkflow, plan: list[ProgressStep]) -> None:
                     workflow.start_interview()
                     done.append("准备好了第一道面试题")
             except WorkflowError as err:
-                status.update(label=f"「{AGENT_ACTIONS[step.key]}」没有完成", state="error")
+                status.update(label=_t(f"「{AGENT_ACTIONS[step.key]}」没有完成"), state="error")
                 st.error(_friendly_error(err))
                 return
             st.write(f"✅ {done[-1]}")
-        status.update(label="Agent 已完成，等你决定下一步", state="complete")
+        status.update(label=_t("Agent 已完成，等你决定下一步"), state="complete")
     after = _first_open_step(workflow.progress())
     waiting = f"现在需要你：{HUMAN_ACTIONS[after.key]}。" if after else ""
     _flash("Agent 已完成：" + "；".join(done) + "。" + waiting)
@@ -953,11 +1159,12 @@ def _render_resume_review(workflow: CareerWorkflow, profile: ConfirmedProfile, j
         original = _original(line)
         with st.container(border=True):
             left, right = st.columns(2)
-            left.markdown(f"**{idx}.** {html.escape(original)}")
+            left.markdown(f"**{idx}.** {_raw(html.escape(original))}")
             left.caption("依据 " + "、".join(line["fact_ids"]))
-            right.markdown(html.escape(line["text"]))
+            right.markdown(_raw(html.escape(line["text"])))
+            _keep_choice(f"resume_choice_{mat_id}_{idx}")
             choice = st.radio(
-                f"第 {idx} 条用哪个", RESUME_CHOICES, horizontal=True,
+                f"第 {idx} 条用哪个", RESUME_CHOICES, horizontal=True, format_func=_t,
                 key=f"resume_choice_{mat_id}_{idx}", label_visibility="collapsed",
             )
             if choice == "自己改":
@@ -976,7 +1183,7 @@ def _render_resume_review(workflow: CareerWorkflow, profile: ConfirmedProfile, j
             st.markdown("**❓ 岗位要求了、但你的经历里还没写到的**")
             st.caption("Agent 不会替你编这些内容。如果你确实有相关经历，把它写进简历后点左侧「重新上传简历」，再重新润色。")
             for item in requirements:
-                st.markdown(f"- {html.escape(item)}")
+                st.markdown(f"- {_raw(html.escape(item))}")
 
     st.write("")
     redo_col, _, go_col = st.columns([1.2, 0.6, 2])
@@ -1026,12 +1233,14 @@ def _render_resume_review(workflow: CareerWorkflow, profile: ConfirmedProfile, j
     if len(versions) > 1:
         with st.expander(f"🕘 历史版本（共 {len(versions)} 版）"):
             labels = {
-                (f"Version {n} · {_label(m['review_status'], REVIEW_LABELS)}" if st.session_state.get("ui_language") == "English" else f"第 {n} 版 · {_label(m['review_status'], REVIEW_LABELS)}"): m["material_id"]
+                m["material_id"]: f"第 {n} 版 · {_label(m['review_status'], REVIEW_LABELS)}"
                 for n, m in enumerate(versions, 1)
             }
-            picked = st.radio("选择版本", list(labels), index=ids.index(mat_id), label_visibility="collapsed")
-            if labels[picked] != mat_id:
-                st.session_state["current_material_id"] = labels[picked]
+            pick_key = f"version_pick_{mat_id}"
+            picked = st.radio("选择版本", list(labels), index=0 if _keep_choice(pick_key) else ids.index(mat_id),
+                              label_visibility="collapsed", format_func=lambda mid: _t(labels[mid]), key=pick_key)
+            if picked != mat_id:
+                st.session_state["current_material_id"] = picked
                 st.rerun()
 
 
@@ -1136,9 +1345,9 @@ def _render_turn(turn, number: int) -> None:
     fb = _parse_feedback(turn.assessment.feedback)
     with st.container(border=True):
         title = "追问" if q["follow_up"] else f"第 {q['index']} 题"
-        st.markdown(f"**{title}**　{html.escape(q['text'])}")
+        st.markdown(f"**{title}**　{_raw(html.escape(q['text']))}")
         answer = "（跳过了这次追问）" if turn.answer.strip() == SKIP_ANSWER else turn.answer
-        st.markdown(f"🗣️ **你的回答：** {html.escape(answer)}")
+        st.markdown(f"🗣️ **你的回答：** {_raw(html.escape(answer))}")
         if fb["score"] is not None:
             st.markdown(f"**批改：{fb['score']} / 4 分**")
             if fb["ai"]:
@@ -1151,7 +1360,7 @@ def _render_turn(turn, number: int) -> None:
             cols[1].markdown("⚠️ **可以改进**\n" + "\n".join(f"- {html.escape(x)}" for x in tips))
         if turn.assessment.reference_answer:
             with st.expander("📖 参考答案（要点）"):
-                st.write(_zh(turn.assessment.reference_answer))
+                st.write(_raw(_zh(turn.assessment.reference_answer)))
 
 
 def _render_interview_report(rep: dict) -> None:
@@ -1177,13 +1386,13 @@ def _render_interview_report(rep: dict) -> None:
             ("✅ 做得好", [_zh(x) for x in rep.get("strengths", []) or []]),
         ]
         for col, (heading, items) in zip(st.columns(3), sections):
-            item_html = "".join(f"<li>{html.escape(x)}</li>" for x in (items or ["暂无"]))
+            item_html = "".join(f"<li>{html.escape(x)}</li>" for x in (items or [_t("暂无")]))
             col.markdown(f'<div class="report-list"><b>{heading}</b><ul>{item_html}</ul></div>', unsafe_allow_html=True)
     if questions:
         with st.expander(f"逐题回顾（共 {len(questions)} 题）"):
             for idx, q in enumerate(questions, 1):
                 st.markdown(
-                    f"**{idx}. {html.escape(q.get('question', ''))}**　`{q.get('score', 0)}/4` · "
+                    f"**{idx}. {_raw(html.escape(q.get('question', '')))}**　`{q.get('score', 0)}/4` · "
                     f"{_label(q.get('dimension', 'general'), DIMENSION_LABELS)}题 · {_question_badge(q.get('source', ''))}"
                 )
                 if q.get("top_gap"):
@@ -1200,7 +1409,7 @@ def _render_interview(workflow: CareerWorkflow, job) -> None:
         with st.container(border=True):
             st.markdown("#### 🎤 准备好了就开始")
             st.markdown(
-                f"共 **4 道题**，根据「{html.escape(job.title)}」这个岗位和你的经历出题。"
+                f"共 **4 道题**，根据「{_raw(html.escape(job.title))}」这个岗位和你的经历出题。"
                 "每答完一题马上批改并给出参考答案；答得不完整时会追问一次，也可以跳过追问。"
             )
             st.caption("题目用英文作答更接近真实面试，中文也可以。每道题都会标明出处。")
@@ -1228,10 +1437,10 @@ def _render_interview(workflow: CareerWorkflow, job) -> None:
                     f"**第 {index} 题**　{_label(q['dimension'], DIMENSION_LABELS)}题 · "
                     f"{_question_badge(q['source'] or (prompt.source_label or ''))}"
                 )
-            st.markdown(f"### {html.escape(q['text'])}")
+            st.markdown(f"### {_raw(html.escape(q['text']))}")
             with st.form(f"interview_answer_{len(log)}"):
                 ans = st.text_area(
-                    "你的回答", height=140, label_visibility="collapsed",
+                    "你的回答", height=140, label_visibility="collapsed", key=f"interview_answer_text_{len(log)}",
                     placeholder="行为题建议按「情境 → 任务 → 行动 → 结果」讲；技术题讲清步骤、工具和怎么验证。",
                 )
                 send_col, skip_col = st.columns([1.4, 1])
@@ -1277,8 +1486,9 @@ def _render_interview(workflow: CareerWorkflow, job) -> None:
     if len(reports) > (1 if finished else 0):
         with st.expander(f"🕘 这个岗位的历史面试报告（共 {len(reports)} 次）"):
             labels = {f"第 {n} 次 · {r.get('overall_score', 0)}/100": r for n, r in enumerate(reports, 1)}
+            _keep_choice("interview_report_pick")
             picked = st.radio("选择报告", list(reversed(labels)), label_visibility="collapsed",
-                              key="interview_report_pick")
+                              key="interview_report_pick", format_func=_t)
             _render_interview_report(labels[picked])
 
 
@@ -1287,7 +1497,7 @@ def _evidence_line(idx: int, line: dict, evidence: dict[str, dict]) -> None:
     """一行材料：左边是生成的句子，右边是依据标签，点开可以看到简历原文。"""
     with st.container(border=True):
         text_col, chip_col = st.columns([4, 1.7], vertical_alignment="center")
-        text_col.markdown(f"**{idx}.** {line['text']}")
+        text_col.markdown(f"**{idx}.** {_raw(line['text'])}")
         for fid in line["fact_ids"]:
             fact = evidence.get(fid)
             with chip_col.popover((f"📎 Evidence {fid}" if st.session_state.get("ui_language") == "English" else f"📎 依据 {fid}"), use_container_width=True):
@@ -1296,7 +1506,7 @@ def _evidence_line(idx: int, line: dict, evidence: dict[str, dict]) -> None:
                 else:
                     st.markdown(f"**{fid}：{fact['text']}**")
                     st.caption("你的简历原文：")
-                    st.markdown(f"> {fact['source_excerpt']}")
+                    st.markdown(f"> {_raw(fact['source_excerpt'])}")
 
 
 KANBAN_COLUMNS = (
@@ -1371,7 +1581,7 @@ def _timeline_html(app: dict) -> str:
         done = i <= reached
         day = on[5:].replace("-", "/") if on else ("—" if not done else "")
         cls = "tl-step done" if done else "tl-step"
-        parts.append(f'<span class="{cls}"><b>{html.escape(label)}</b><i>{day}</i></span>')
+        parts.append(f'<span class="{cls}"><b>{html.escape(_t(label))}</b><i>{day}</i></span>')
     return '<div class="timeline">' + '<span class="tl-arrow">→</span>'.join(parts) + "</div>"
 
 
@@ -1383,7 +1593,7 @@ def _render_application_card(
     due = app.get("follow_up_on")
     with st.container(border=True):
         head, badge = st.columns([4, 1.2], vertical_alignment="center")
-        head.markdown(f"#### {html.escape(title)}")
+        head.markdown(f"#### {_raw(html.escape(title))}")
         badge.markdown(f'<span class="status-pill s-{status}">{_label(status, STATUS_LABELS)}</span>',
                        unsafe_allow_html=True)
         st.markdown(_timeline_html(app), unsafe_allow_html=True)
@@ -1399,7 +1609,7 @@ def _render_application_card(
                 n = versions.index(sent) + 1
                 with st.popover((f"Version {n} · {_label(sent['review_status'], REVIEW_LABELS)}" if st.session_state.get("ui_language") == "English" else f"第 {n} 版 · {_label(sent['review_status'], REVIEW_LABELS)}"), use_container_width=True):
                     for line in sent["draft"]["resume"]:
-                        st.markdown(f"- {html.escape(line['text'])}")
+                        st.markdown(f"- {_raw(html.escape(line['text']))}")
         with c2:
             st.caption("🎤 面试练习")
             job_reports = [r for r in reports if r.get("job_id") == job_id]
@@ -1619,7 +1829,7 @@ def _render_onboarding_experience(workflow: CareerWorkflow, profile: ConfirmedPr
     with st.container(key="onb_form"):
         st.markdown('<div class="onb-upload-icon">📄</div>', unsafe_allow_html=True)
         uploaded = st.file_uploader(
-            "上传简历", type=["pdf", "docx"], label_visibility="collapsed",
+            "上传简历", type=["pdf", "docx"], label_visibility="collapsed", key="onboarding_upload",
         )
         st.markdown(
             _t('<div class="onb-hint">支持 <b>PDF</b> 或 <b>Word（.docx）</b>，不超过 10MB。</div>'),
@@ -1631,7 +1841,7 @@ def _render_onboarding_experience(workflow: CareerWorkflow, profile: ConfirmedPr
         with st.expander("没有文件？直接粘贴文字"):
             pasted = st.text_area(
                 "简历文字", value=st.session_state.get("onboarding_raw", ""), height=200,
-                label_visibility="collapsed",
+                label_visibility="collapsed", key="onboarding_paste",
                 placeholder="- Built an end-to-end ETL pipeline in Python, cutting runtime by 30%.\n"
                             "- Developed Power BI dashboards for weekly sales tracking.",
             )
@@ -1697,7 +1907,7 @@ def _finish_onboarding(
         return
     try:
         confirmed = workflow.confirm_profile(ConfirmedProfile(
-            candidate_id=profile.candidate_id if profile is not None else _local_candidate_id(),
+            candidate_id=_candidate_id_for(profile, facts),
             facts=tuple(facts), preferences=prefs,
         ))
     except WorkflowError as err:
@@ -1729,34 +1939,37 @@ def _render_onboarding_role(workflow: CareerWorkflow, profile: ConfirmedProfile 
             (g for g, roles in ROLE_GROUPS.items() if saved and saved.role in roles), None
         )
         group = st.selectbox(
-            "岗位方向 *", groups, index=groups.index(saved_group) if saved_group else None,
-            placeholder="点击选择你想找的岗位方向",
+            "岗位方向 *", groups,
+            index=0 if _keep_choice("onboarding_group") else (groups.index(saved_group) if saved_group else None),
+            placeholder="点击选择你想找的岗位方向", format_func=_t, key="onboarding_group",
         )
         role = None
         if group:
             role = st.pills(
                 "具体岗位", ROLE_GROUPS[group], selection_mode="single",
-                default=saved.role if saved_group == group else None,
+                default=saved.role if saved_group == group else None, key=f"onboarding_role_{group}",
             )
         typed = st.text_input(
             "列表里没有？直接输入岗位名称",
             value=saved.role if saved and not saved_group else "",
-            placeholder="例如：Supply Chain Analyst",
+            placeholder="例如：Supply Chain Analyst", key="onboarding_typed_role",
         ).strip()
         role = typed or role
 
-        st.text_input("目标城市", value=TARGET_CITY, disabled=True,
+        st.text_input("目标城市", value=TARGET_CITY, disabled=True, key="onboarding_city",
                       help="岗位数据来自新加坡的招聘平台，目前只支持新加坡")
         visa_labels = list(VISA_CHOICES)
         saved_visa = next(
             (k for k, v in VISA_CHOICES.items() if saved and v == saved.needs_visa_sponsorship), "暂不确定"
         )
         visa = st.radio(
-            "是否需要工作签证担保", visa_labels, index=visa_labels.index(saved_visa), horizontal=True,
+            "是否需要工作签证担保", visa_labels, horizontal=True,
+            index=0 if _keep_choice("onboarding_visa") else visa_labels.index(saved_visa),
+            format_func=_t, key="onboarding_visa",
         )
         salary = st.number_input(
             "最低月薪（新币，选填，0 表示不限）", min_value=0, step=100,
-            value=(saved.minimum_monthly_salary_sgd or 0) if saved else 0,
+            value=(saved.minimum_monthly_salary_sgd or 0) if saved else 0, key="onboarding_salary",
         )
         st.caption("多数公开岗位没有写薪资和签证信息。这两项只在岗位写明时用来筛选，没写的会标为「需要核实」。")
         st.write("")
@@ -2309,7 +2522,7 @@ def main() -> None:
     st.session_state[NAV_KEY] = current_page
     with nav_slot:
         page = st.radio("导航", pages, key=NAV_KEY, label_visibility="collapsed",
-                        on_change=_on_nav_change)
+                        on_change=_on_nav_change, format_func=_t)
     st.session_state["workspace_page"] = page
 
     # 进入岗位发现页时，按引导里填的方向和经历自动列出岗位；档案改了会重新搜索。
@@ -2336,8 +2549,8 @@ def main() -> None:
     if selected_job:
         st.markdown(
             '<div class="job-banner">当前岗位　'
-            f'<b>{html.escape(selected_job.title)}</b> · '
-            f'{html.escape(selected_job.company)}'
+            f'<b>{_raw(html.escape(selected_job.title))}</b> · '
+            f'{_raw(html.escape(selected_job.company))}'
             f'　<span style="opacity:.7">#{html.escape(selected_job.job_id)}</span></div>',
             unsafe_allow_html=True,
         )
@@ -2360,7 +2573,7 @@ def main() -> None:
             with st.container(border=True):
                 c_info, c_act = st.columns([4.2, 1.2])
                 with c_info:
-                    st.markdown(f"### {job.title} — {job.company} · {_location_text(job.location)}")
+                    st.markdown(f"### {_raw(job.title + ' — ' + job.company)} · {_location_text(job.location)}")
                     score, have_skills, detail_reasons = _split_reasons(match.match_reasons)
                     tags = ""
                     if score:
@@ -2370,16 +2583,16 @@ def main() -> None:
                         tags += '<span class="chip chip-unknown">🧪 合成数据</span>'
                     if tags:
                         st.markdown(f'<div class="score-row">{tags}</div>', unsafe_allow_html=True)
-                    st.write(_preview(job.description))
+                    st.write(_raw(_preview(job.description)))
                     if len(" ".join(job.description.split())) > DESCRIPTION_PREVIEW_CHARS:
                         with st.expander("查看完整岗位描述"):
-                            st.write(job.description)
+                            st.write(_raw(job.description))
                     st.markdown(
                         _line_list("✅ 你具备", have_skills or ("暂未匹配到岗位要求的技能",), "have")
                         + _line_list("⚠️ 你还缺少", _real_gaps(match.gaps, match.unknown_fields) or ("暂未发现",), "gap")
                         + _chip_row(
                             "❓ 需要核实",
-                            [_label(f, UNKNOWN_FIELD_LABELS) for f in match.unknown_fields] or ["无"],
+                            [_label(f, UNKNOWN_FIELD_LABELS) for f in match.unknown_fields] or [_t("无")],
                             "unknown",
                         ),
                         unsafe_allow_html=True,
@@ -2451,7 +2664,7 @@ def main() -> None:
 
         if selected_job and not any(a["job_id"] == selected_job.job_id for a in apps):
             with st.container(border=True):
-                st.markdown(f"**登记当前岗位：{html.escape(selected_job.title)} · {html.escape(selected_job.company)}**")
+                st.markdown(f"**登记当前岗位：{_raw(html.escape(selected_job.title) + ' · ' + html.escape(selected_job.company))}**")
                 st.caption(f"优先关联已通过审核的简历版本；若没有，则关联最近一版。标记「已投递」时，默认 {FOLLOW_UP_DAYS} 天后提醒你跟进。")
                 r1, r2, _ = st.columns([1.3, 1.3, 2])
                 if r1.button("✅ 我已投递", type="primary", use_container_width=True, key="track_applied"):
