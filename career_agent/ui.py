@@ -8,6 +8,7 @@ import sys
 import uuid
 from dataclasses import asdict
 from datetime import date, timedelta
+from functools import wraps
 from pathlib import Path
 
 # 确保项目根目录在 Python 搜索路径中，防止直接 streamlit run 时找不到 career_agent
@@ -144,9 +145,413 @@ def _is_synthetic_job(job) -> bool:
     return job.source_url.startswith("https://example.com/") or "(synthetic)" in job.company.casefold()
 
 
-def _label(value: object, labels: dict[str, str]) -> str:
-    return labels.get(str(value), str(value))
+# ---------------------------------------------------------------------------
+# Display language
+# ---------------------------------------------------------------------------
+# Internal workflow/page keys stay in Chinese so switching language never changes
+# saved state. Only visible UI copy is translated.
+_UI_EN = {
+    # Navigation / pages
+    "岗位发现": "Job Discovery",
+    "简历润色": "Resume Tailoring",
+    "模拟面试": "Mock Interview",
+    "投递追踪": "Application Tracking",
+    "确认档案": "Confirm Profile",
+    "选择岗位": "Select Job",
+    "润色简历": "Tailor Resume",
+    "记录投递": "Track Application",
+    "WORKSPACE": "WORKSPACE",
+    "求职过程中的每一步，都有迹可循。": "Every step of your job search, clearly tracked.",
+    "重新上传简历": "Upload New Resume",
+    "换一份简历，或修改求职方向和城市": "Upload another resume or update your target role and city",
+    "导航": "Navigation",
 
+    # Status / dimensions
+    "待审核": "Pending Review",
+    "已通过": "Approved",
+    "需修改": "Changes Requested",
+    "计划投递": "Planned",
+    "已投递": "Applied",
+    "面试中": "Interviewing",
+    "已录用": "Offer",
+    "未通过": "Rejected",
+    "已放弃": "Withdrawn",
+    "有结果": "Result",
+    "结果": "Result",
+    "技术": "Technical",
+    "行为": "Behavioral",
+    "情景": "Situational",
+    "动机": "Motivation",
+    "通用": "General",
+    "月薪": "Monthly salary",
+    "签证担保": "Visa sponsorship",
+    "工作地点": "Location",
+    "具体工作区域": "Specific work area",
+    "公民身份要求": "Citizenship requirement",
+    "工作许可要求": "Work authorization requirement",
+
+    # Workflow / agent
+    "请先确认档案": "Confirm your profile first",
+    "请先选定一个岗位": "Select a job first",
+    "请先完成前面的步骤": "Complete the previous steps first",
+    "已完成，可以回去查看或修改": "Completed. You can review or edit this step.",
+    "可以让 Agent 搜索匹配岗位": "The Agent can search for matching jobs",
+    "可以让 Agent 润色你的简历": "The Agent can tailor your resume",
+    "可以让 Agent 准备第一道面试题": "The Agent can prepare the first interview question",
+    "搜索匹配岗位": "Search for matching jobs",
+    "润色你的简历": "Tailor your resume",
+    "准备第一道面试题": "Prepare the first interview question",
+    "上传简历，检查经历后确认档案": "Upload your resume, review your experience and confirm your profile",
+    "从搜索结果中选一个岗位": "Choose a job from the search results",
+    "逐条对照润色结果，选好每一条后确认简历": "Review each tailored item and confirm your resume",
+    "点「开始面试」，逐题作答": "Select “Start Interview” and answer each question",
+    "投递后记录状态，并设置跟进日期": "Record the application status and set a follow-up date",
+    "Agent 正在执行…": "Agent is working…",
+    "Agent 已完成，等你决定下一步": "Agent finished. Choose what to do next.",
+    "Agent 下一步：": "Agent next: ",
+    "这些步骤可以自动完成；做完后会停下来，由你": "These steps can be completed automatically. The Agent will stop and wait for you to ",
+    "另外还在等你：": "Also waiting for you: ",
+    "轮到你：": "Your turn: ",
+    "这一步需要你本人确认，Agent 不会替你做决定。请在下方操作。": "This step needs your confirmation. The Agent will not decide for you. Continue below.",
+    "这一步需要你本人确认，Agent 不会替你做决定。": "This step needs your confirmation. The Agent will not decide for you.",
+    "✨ 润色我的简历": "✨ Tailor My Resume",
+    "▶ 让 Agent 执行": "▶ Run Agent",
+    "去「": "Go to “",
+    "这个岗位的每一步都完成了": "Every step for this job is complete",
+    "可以到「选择岗位」换一个岗位，Agent 会从材料开始重新准备。": "Choose another job and the Agent will prepare new materials for it.",
+    "换一个岗位": "Choose Another Job",
+    "现在需要你：": "Your next action: ",
+    "Agent 已完成：": "Agent completed: ",
+    "找到 ": "Found ",
+    " 个匹配岗位": " matching jobs",
+    "润色了 ": "Tailored ",
+    " 条简历要点，每条都标了经历依据": " resume bullet points, each linked to supporting evidence",
+    "准备好了第一道面试题": "The first interview question is ready",
+    "没有完成": " could not be completed",
+
+    # Page headers
+    "发现适合你的岗位": "Discover Jobs That Fit You",
+    "匹配理由、能力缺口和招聘来源，一目了然。": "See match reasons, skill gaps and job sources at a glance.",
+    "按选定的岗位润色你的经历，逐条对照原文，由你决定用哪一版。": "Tailor your experience to the selected job, review each change and choose what to keep.",
+    "面试练习室": "Interview Practice",
+    "练习真实问题，记录反馈，持续提高。": "Practise real questions, review feedback and keep improving.",
+    "申请进度中心": "Application Progress Center",
+    "管理投递状态，及时跟进重要机会。": "Manage application statuses and follow up on important opportunities.",
+    "当前岗位": "Current Job",
+    "当前使用示例档案（演示用）。点左侧「重新上传简历」，换成你自己的简历。": "You are using the sample profile. Select “Upload New Resume” in the sidebar to use your own resume.",
+
+    # Job discovery
+    "↻ 重新搜索岗位": "↻ Search Again",
+    "暂时没有找到匹配的岗位。可以点「↻ 重新搜索岗位」，或点左侧「重新上传简历」调整求职方向。": "No matching jobs found yet. Search again or upload a new resume to update your preferences.",
+    "🧪 目前是示例岗位（合成数据），按你的经历关键词排序。接入真实岗位来源后会自动替换。": "🧪 These are sample jobs (synthetic data), ranked by keywords in your experience. They will be replaced when live job sources are connected.",
+    "匹配评分 ": "Match Score ",
+    "按规则计算，不代表录用概率": "Rule-based score; not a hiring probability",
+    "🧪 合成数据": "🧪 Synthetic Data",
+    "查看完整岗位描述": "View Full Job Description",
+    "✅ 你具备": "✅ Your Strengths",
+    "⚠️ 你还缺少": "⚠️ Skills to Build",
+    "❓ 需要核实": "❓ Needs Verification",
+    "暂无": "None yet",
+    "暂未发现": "None identified",
+    "无": "None",
+    "评分明细": "Score Details",
+    "查看原始招聘链接": "View Original Job Posting",
+    "🎯 已选定": "🎯 Selected",
+    "选这个岗位 →": "Select This Job →",
+    "职位名称匹配": "Role title match",
+    "已确认技能匹配": "Confirmed skills match",
+    "地点匹配": "Location match",
+    "经验/级别匹配": "Experience / level match",
+    "综合匹配评分": "Overall match score",
+    "新加坡（具体地点未写明）": "Singapore (specific location not listed)",
+    "请先在「岗位发现」选择一个目标岗位，再开始简历润色。": "Please select a target job in Job Discovery before tailoring your resume.",
+    "请先在「岗位发现」选择一个目标岗位，再开始模拟面试。": "Please select a target job in Job Discovery before starting a mock interview.",
+    "前往岗位发现": "Go to Job Discovery",
+    "已选定「": "Selected “",
+    "」。下一步：润色你的简历，逐条对照原文。": "”. Next: tailor your resume and review each change.",
+    "上一岗位的未完成面试已自动结束。": "The unfinished interview for the previous job has been closed.",
+
+    # Onboarding
+    "岗位方向": "Job Category",
+    "上传简历": "Upload Resume",
+    "你的求职助手": "Your Career Assistant",
+    "先告诉我，<b>你想找什么样的岗位？</b>": "First, <b>what kind of role are you looking for?</b>",
+    "我会按这个方向帮你筛选岗位、定制简历和求职信、准备模拟面试。每一步都可以返回修改。": "I’ll use your preferences to find jobs, tailor your resume and cover letter, and prepare mock interviews. You can go back and make changes at any step.",
+    "最后一步，<b>上传你的简历</b>": "One last step: <b>upload your resume</b>",
+    "我会从简历里整理出你的经历，然后直接为你找岗位。之后生成的每一句简历和求职信都会注明依据哪一条。": "I’ll extract your experience from the resume and use it to find relevant jobs. Every generated resume and cover-letter statement will be linked to its supporting evidence.",
+    "岗位方向 *": "Job Category *",
+    "点击选择你想找的岗位方向": "Choose the type of role you are looking for",
+    "具体岗位": "Specific Role",
+    "列表里没有？直接输入岗位名称": "Not listed? Enter a job title",
+    "例如：Supply Chain Analyst": "e.g. Supply Chain Analyst",
+    "目标城市 *": "Target City *",
+    "列表里没有的城市可以直接输入": "You can enter a city that is not listed",
+    "是否需要工作签证担保": "Do you need visa sponsorship?",
+    "最低月薪（新币，选填，0 表示不限）": "Minimum monthly salary (SGD, optional; 0 means no minimum)",
+    "暂不确定": "Not sure yet",
+    "需要": "Yes",
+    "不需要": "No",
+    "下一步 →": "Next →",
+    "请先选择或输入岗位": "Please select or enter a job title",
+    "选择一个岗位方向和具体岗位后，就可以进入下一步。": "Choose a job category and a specific role to continue.",
+    "← 不改了，回到工作台": "← Keep Current Details and Return",
+    "不想填？先用示例档案体验": "Prefer not to fill this in? Try the Sample Profile",
+    "已切换到示例档案（演示用）。": "Switched to the sample profile.",
+    "支持 <b>PDF</b> 或 <b>Word（.docx）</b>，不超过 10MB。": "Supports <b>PDF</b> or <b>Word (.docx)</b>, up to 10 MB.",
+    "支持 PDF 或 Word（.docx），不超过 10MB。": "Supports PDF or Word (.docx), up to 10 MB.",
+    "已读取「": "Loaded “",
+    "」，可以直接继续，或重新上传一份。": "”. You can continue or upload another file.",
+    "没有文件？直接粘贴文字": "No File? Paste Resume Text",
+    "简历文字": "Resume Text",
+    "保留现有的 ": "Keep the existing ",
+    " 条经历，直接进入工作台 →": " experience items and continue →",
+    "已更新求职方向，经历保持不变。": "Job preferences updated; existing experience was kept.",
+    "开始匹配岗位 →": "Find Matching Jobs →",
+    "简历文件超过 10MB，请压缩文件后重新上传。": "The resume file exceeds 10 MB. Please compress it and upload again.",
+    "请先上传简历文件，或展开「没有文件？直接粘贴文字」粘贴经历。": "Please upload a resume or expand “No File? Paste Resume Text” to paste your experience.",
+    "正在从简历中提取经历…": "Extracting experience from your resume…",
+    "正在拆分经历…": "Parsing experience…",
+    "没有找到可以用的经历。请检查文件内容，或改用粘贴文字。": "No usable experience was found. Check the file or paste the resume text instead.",
+    "已从简历整理出 ": "Extracted ",
+    " 条经历并保存。": " experience items and saved them.",
+    "未配置 OpenAI，已按行拆分出 ": "OpenAI is not configured. Parsed ",
+    " 条经历。里面可能混有姓名、标题这类不是经历的行，建议配置 OpenAI 后重新上传。": " experience items by line. Some may be names or headings rather than experience. Configure OpenAI and upload again for better extraction.",
+    "AI 提取这次没有成功，已按行拆分出 ": "AI extraction failed, so the resume was parsed by line into ",
+    " 条经历。可以稍后点左侧「重新上传简历」再试一次。": " experience items. You can upload the resume again later.",
+    "还没有选择求职方向，请点「← 上一步」先选择。": "No job preference selected. Select Back and choose a role first.",
+    "← 上一步": "← Back",
+
+    # Resume tailoring
+    "点上方「✨ 润色我的简历」：Agent 会从你的经历里挑出和这个岗位最相关的几条，按岗位要求改写，然后逐条给你对照。": "Select “✨ Tailor My Resume” above. The Agent will choose the most relevant experience for this role, tailor it to the job requirements, and show each change for review.",
+    "这一版简历已经确认。可以直接进入模拟面试，也可以继续修改后重新确认。": "This resume version is confirmed. You can start the mock interview or make further edits and confirm again.",
+    "每一条都可以选择用润色版、保留原文，或者自己改。": "For each item, use the tailored version, keep the original, or edit it yourself.",
+    "ℹ️ 改写功能正在接入，目前润色版与原文相同。": "ℹ️ The rewriting feature is being connected. The tailored version currently matches the original.",
+    "📄 你的简历原文": "📄 Original Resume",
+    "✨ 润色后": "✨ Tailored Version",
+    "依据 ": "Evidence: ",
+    "用润色版": "Use Tailored Version",
+    "保留原文": "Keep Original",
+    "自己改": "Edit Myself",
+    "岗位要求了、但你的经历里还没写到的": "Job requirements not yet supported by your experience",
+    "Agent 不会替你编这些内容。如果你确实有相关经历，把它写进简历后点左侧「重新上传简历」，再重新润色。": "The Agent will not invent experience. If you do have relevant experience, add it to your resume, upload it again, and tailor it again.",
+    "↻ 重新润色": "↻ Tailor Again",
+    "确认简历，进入模拟面试 →": "Confirm Resume and Start Mock Interview →",
+    "简历已确认。下一步：模拟面试。": "Resume confirmed. Next: Mock Interview.",
+    "✉️ 求职信（可选）": "✉️ Cover Letter (Optional)",
+    "📑 完整预览与下载": "📑 Full Preview & Download",
+    "⬇️ 下载 Markdown (.md)": "⬇️ Download Markdown (.md)",
+    "⬇️ 下载纯文本 (.txt)": "⬇️ Download Plain Text (.txt)",
+    "选择版本": "Choose Version",
+    "历史版本（共 ": "Version History (",
+
+    # Interview
+    "🧪 测试题（合成数据）": "🧪 Test Question (Synthetic Data)",
+    "📝 根据岗位描述生成": "📝 Generated from Job Description",
+    "🏢 真实面经 · ": "🏢 Reported Interview Question · ",
+    "💡 通用题": "💡 General Question",
+    "追问": "Follow-up",
+    "🗣️ **你的回答：**": "🗣️ **Your Answer:**",
+    "批改：": "Evaluation: ",
+    "✅ **做得好**": "✅ **Strengths**",
+    "⚠️ **可以改进**": "⚠️ **To Improve**",
+    "📖 参考答案（要点）": "📖 Reference Answer (Key Points)",
+    "本轮总分": "Overall Score",
+    "🔻 薄弱环节": "🔻 Areas to Improve",
+    "💡 怎么改进": "💡 How to Improve",
+    "✅ 做得好": "✅ Strengths",
+    "逐题回顾（共 ": "Question-by-Question Review (",
+    "主要问题：": "Main Gap: ",
+    "#### 🎤 准备好了就开始": "#### 🎤 Ready? Let’s Begin",
+    "共 **4 道题**，根据「": "There are **4 questions**, tailored to “",
+    "」这个岗位和你的经历出题。每答完一题马上批改并给出参考答案；答得不完整时会追问一次，也可以跳过追问。": "” and your experience. Each answer is evaluated immediately with a reference answer. If it is incomplete, you’ll get one follow-up question, which you can skip.",
+    "题目用英文作答更接近真实面试，中文也可以。每道题都会标明出处。": "Answering in English is closer to a real interview, but Chinese is also accepted. Every question includes its source.",
+    "🎤 开始面试": "🎤 Start Interview",
+    "你的回答": "Your Answer",
+    "行为题建议按「情境 → 任务 → 行动 → 结果」讲；技术题讲清步骤、工具和怎么验证。": "For behavioral questions, use Situation → Task → Action → Result. For technical questions, explain your steps, tools and how you would verify the result.",
+    "提交回答": "Submit Answer",
+    "跳过追问，下一题": "Skip Follow-up and Continue",
+    "正在批改…": "Evaluating…",
+    "REPORT / 本轮面试报告": "REPORT / Interview Report",
+    "↻ 再练一轮": "↻ Practice Another Round",
+    "投出去了吗？登记后会自动关联你确认的简历版本。": "Have you applied? Your confirmed resume version will be linked automatically.",
+    "✅ 我已投递": "✅ I Have Applied",
+    "📌 加入计划投递": "📌 Add to Planned Applications",
+    "↻ 重新开始面试": "↻ Restart Interview",
+    "这个岗位的历史面试报告（共 ": "Previous Interview Reports for This Job (",
+    "选择报告": "Choose Report",
+    "开发测试：手工导入面经题目": "Developer Tool: Import Interview Questions",
+    "每行一个字段：`Q`（题目）、`Type`（类型）、`Company`（公司）、`Source`（来源）、`Citation`（出处说明）或 `URL`（链接）。必须写明来源，以及链接或出处说明之一。": "One field per line: `Q` (question), `Type`, `Company`, `Source`, `Citation` or `URL`. A source and either a URL or citation are required.",
+    "面经录入块": "Interview Question Import",
+    "导入这组面经到题库": "Import These Questions",
+    "已导入到题库。点「↻ 重新开始面试」或「再练一轮」即可抽到。": "Imported into the question bank. Restart the interview or practise another round to use them.",
+    "导入失败：": "Import Failed: ",
+    "档案里找不到这条经历，请检查编号。": "This experience item cannot be found in the profile. Check the fact ID.",
+    "你的简历原文：": "Original Resume:",
+    "📎 依据 ": "📎 Evidence ",
+
+    # Application tracking
+    "📄 投递的简历": "📄 Submitted Resume",
+    "未关联": "Not Linked",
+    "🎤 面试练习": "🎤 Interview Practice",
+    "最近一次 ": "Most Recent ",
+    "薄弱：": "Main Gap: ",
+    "还没练习": "Not Practised Yet",
+    "⏰ 下次跟进": "⏰ Next Follow-up",
+    "未设置": "Not Set",
+    "改成其他状态": "Change Status",
+    "改跟进日期": "Edit Follow-up Date",
+    "跟进日期": "Follow-up Date",
+    "保存": "Save",
+    "取消提醒": "Clear Reminder",
+    "已取消跟进提醒。": "Follow-up reminder cleared.",
+    "✉️ 跟进邮件": "✉️ Follow-up Email",
+    "邮件草稿": "Email Draft",
+    "标记已投递": "Mark as Applied",
+    "进入面试": "Move to Interview",
+    "拿到录用": "Mark as Offer",
+    "请先到「岗位发现」选择一个目标岗位。": "Please select a target job in Job Discovery first.",
+    "登记当前岗位：": "Track Current Job: ",
+    "优先关联已通过审核的简历版本；若没有，则关联最近一版。标记「已投递」时，默认 ": "The approved resume version is linked first; otherwise, the latest version is used. When marked Applied, a follow-up reminder is set for ",
+    " 天后提醒你跟进。": " days later.",
+    "⏰ 该跟进了：": "⏰ Follow-up Due: ",
+    "。可以在下面的卡片里生成跟进邮件，或者改跟进日期。": ". You can draft a follow-up email or change the follow-up date below.",
+    "还没有投递记录。练完面试后点「我已投递」或「加入计划投递」，这里就会出现投递卡片。": "No applications tracked yet. Select I Have Applied or Add to Planned Applications to create an application card.",
+    "APPLICATIONS / 我的投递": "APPLICATIONS / My Applications",
+    "表格视图与导出": "Table View & Export",
+    "岗位": "Job",
+    "状态": "Status",
+    "投递日期": "Application Date",
+    "简历版本": "Resume Version",
+    "导出投递记录 CSV": "Export Applications CSV",
+
+    # Job/onboarding group names
+    "数据分析与数据科学": "Data Analytics & Data Science",
+    "软件开发与 IT": "Software Development & IT",
+}
+
+
+_UI_EN.update({'上传简历': 'Upload Resume', '岗位搜索': 'Job Search', '材料生成': 'Material Generation', '出题': 'Question Preparation', '面试反馈': 'Interview Feedback', '保留原文': 'Keep Original', '自己改': 'Edit Myself', '暂不确定': 'Not Sure Yet', '暂无': 'None Yet', '不知道': 'Unknown', '不需要': 'Not Required', '岗位方向': 'Career Direction', '目标城市': 'Target City', '具体岗位': 'Specific Role', '是否需要工作签证担保': 'Require Visa Sponsorship', '最低月薪（新币，选填，0 表示不限）': 'Minimum Monthly Salary (SGD, optional; 0 = no minimum)', '下一步 →': 'Next →', '← 上一步': '← Back', '← 不改了，回到工作台': '← Cancel and Return to Workspace', '不想填？先用示例档案体验': 'Try Sample Profile Instead', '开始匹配岗位 →': 'Find Matching Jobs →', '选择一个岗位方向和具体岗位后，就可以进入下一步。': 'Select a career direction and specific role to continue.', '点击选择你想找的岗位方向': 'Select your preferred career direction', '列表里没有？直接输入岗位名称': 'Not Listed? Enter a Role', '请先选择或输入岗位': 'Please select or enter a role', '岗位数据来自新加坡的招聘平台，目前只支持新加坡': 'Job data comes from Singapore job boards; only Singapore is currently supported', '先告诉我，<b>你想找什么样的岗位？</b>': 'First, <b>what kind of job are you looking for?</b>', '最后一步，<b>上传你的简历</b>': 'Final Step: <b>Upload Your Resume</b>', '你的求职助手': 'Your Career Assistant', '没有文件？直接粘贴文字': 'No File? Paste Your Resume Text', '简历文字': 'Resume Text', '选择版本': 'Select Version', '选择报告': 'Select Report', '查看完整岗位描述': 'View Full Job Description', '评分明细': 'Score Details', '选岗位': 'Choose Job', '选这个岗位 →': 'Select This Job →', '🎯 已选定': '🎯 Selected', '❓ 需要核实': '❓ Needs Verification', '✅ 你具备': '✅ Your Strengths', '⚠️ 你还缺少': '⚠️ Missing Skills', '查看原始招聘链接': 'View Original Job Posting', '匹配评分': 'Match Score', '按规则计算，不代表录用概率': 'Rule-based score, not a hiring probability', '合成数据': 'Synthetic Data', '审核材料': 'Review Materials', '回答面试题': 'Answer Interview Questions', '换一个岗位': 'Choose Another Job', '简历已确认。下一步：模拟面试。': 'Resume confirmed. Next: Mock Interview.', '↻ 重新润色': '↻ Tailor Again', '确认简历，进入模拟面试 →': 'Confirm Resume and Continue to Interview →', '**📄 你的简历原文**': '**📄 Original Resume**', '**✨ 润色后**': '**✨ Tailored Version**', '用润色版': 'Use Tailored Version', '这一版简历已经确认。可以直接进入模拟面试，也可以继续修改后重新确认。': 'This resume version is approved. Continue to the interview or revise and approve again.', 'ℹ️ 改写功能正在接入，目前润色版与原文相同。': 'ℹ️ Tailoring is being integrated; the tailored version currently matches the original.', '✉️ 求职信（可选）': '✉️ Cover Letter (Optional)', '📑 完整预览与下载': '📑 Full Preview & Downloads', '⬇️ 下载 Markdown (.md)': '⬇️ Download Markdown (.md)', '⬇️ 下载纯文本 (.txt)': '⬇️ Download Plain Text (.txt)', '🧪 测试题（合成数据）': '🧪 Test Question (Synthetic)', '📝 根据岗位描述生成': '📝 Generated from Job Description', '💡 通用题': '💡 General Question', '🏢 真实面经 · ': '🏢 Reported Interview Question · ', '#### 🎤 准备好了就开始': '#### 🎤 Ready to Begin?', '🎤 开始面试': '🎤 Start Interview', '↻ 重新开始面试': '↻ Restart Interview', '↻ 再练一轮': '↻ Practice Again', '你的回答': 'Your Answer', '提交回答': 'Submit Answer', '跳过追问，下一题': 'Skip Follow-up and Continue', '📖 参考答案（要点）': '📖 Reference Answer (Key Points)', '逐题回顾': 'Question-by-Question Review', '本轮总分': 'Overall Score', '🔻 薄弱环节': '🔻 Areas to Improve', '💡 怎么改进': '💡 How to Improve', '✅ 做得好': '✅ Strengths', '⚠️ 可以改进': '⚠️ Areas to Improve', '面试练习': 'Interview Practice', '开发测试：手工导入面经题目': 'Developer Testing: Import Interview Questions', '面经录入块': 'Interview Question Import', '导入这组面经到题库': 'Import Questions to Bank', '投出去了吗？登记后会自动关联你确认的简历版本。': 'Applied yet? Your approved resume version will be linked automatically.', '标记已投递': 'Mark as Applied', '进入面试': 'Move to Interview', '拿到录用': 'Received Offer', '跟进日期': 'Follow-up Date', '改跟进日期': 'Change Follow-up Date', '改成其他状态': 'Change Status', '取消提醒': 'Cancel Reminder', '📄 投递的简历': '📄 Submitted Resume', '🎤 面试练习': '🎤 Interview Practice', '⏰ 下次跟进': '⏰ Next Follow-up', '✉️ 跟进邮件': '✉️ Follow-up Email', '邮件草稿': 'Email Draft', '未关联': 'Not Linked', '还没练习': 'Not Practised Yet', '未设置': 'Not Set', '未关联（这个岗位有': 'Not linked (this job has', '最近一次': 'Latest', '主要问题': 'Main Issue', '薄弱': 'Weakness', '依据': 'Evidence', '你的简历原文：': 'Original Resume:', '选择语言': 'Choose Language', '正在批改…': 'Evaluating…', '导入失败：': 'Import Failed: ', '正在从简历中提取经历…': 'Extracting Experience from Resume…', '正在拆分经历…': 'Parsing Resume Experience…', '暂未发现': 'None Found', '投递日期': 'Application Date', '简历版本': 'Resume Version', '表格视图与导出': 'Table View & Export', '导出投递记录 CSV': 'Export Applications CSV', '请先确认档案。': 'Please confirm your profile first.', '请先输入你的回答。': 'Please enter your answer first.', '请先开始这个岗位的模拟面试。': 'Please start the mock interview for this job first.', '请先到「岗位发现」选择一个目标岗位。': 'Please select a target job in Job Discovery first.', '请先在「岗位发现」选择一个目标岗位，再开始模拟面试。': 'Please select a target job in Job Discovery before starting an interview.', '请先在「岗位发现」选择一个目标岗位，再开始简历润色。': 'Please select a target job in Job Discovery before tailoring your resume.', '请填写档案名称、目标岗位和目标城市。': 'Please provide a profile name, target role and city.', '请从最新的搜索结果里选择岗位。': 'Please select a job from the latest search results.', '请至少确认一条经历，并写上编号和简历原文。': 'Please confirm at least one experience item with its ID and original text.', '经历编号不能重复，请检查 F01、F02 等编号。': 'Experience IDs must be unique; check F01, F02, etc.', '找不到这份材料，请从列表里重新选择。': 'Material not found; please select it again.', '每一行都要引用档案里已有的经历编号，请检查编号后再试。': 'Every line must reference an existing experience ID; please check and retry.', '简历和求职信都至少要保留一行。': 'Keep at least one line in both the resume and cover letter.', '最低月薪要填正整数（新币）。': 'Minimum salary must be a positive integer in SGD.', '修改后的材料必须对应原来的岗位。': 'Revised materials must match the original job.', '面试模块返回的题目不完整，请重试。如果刚改过代码，请重启网页服务。': 'The interview module returned an incomplete question. Retry, or restart the app if code was changed.', '面试模块的反馈不完整，请再提交一次回答。': 'Interview feedback is incomplete. Please submit your answer again.', '简历文件超过 10MB，请压缩文件后重新上传。': 'Resume exceeds 10MB; compress it and upload again.', '没有找到可以用的经历。请检查文件内容，或改用粘贴文字。': 'No usable experience found. Check the file or paste your resume text.', '还没有选择求职方向，请点「← 上一步」先选择。': 'No career direction selected. Go back and choose one.', '请先上传简历文件，或展开「没有文件？直接粘贴文字」粘贴经历。': 'Upload a resume or expand the paste-text option.', '加载全组模块失败：': 'Failed to load team modules: ', '超时了，请重试。': 'Request timed out. Please try again.', '返回的结果不能用，请重试。': 'Invalid results returned. Please retry.', '档案里找不到这条经历，请检查编号。': 'Experience item not found in your profile. Check its ID.', '已取消跟进提醒。': 'Follow-up reminder cancelled.', '已切换到示例档案（演示用）。': 'Switched to sample profile (demo).', '暂时没有找到匹配的岗位。可以点「↻ 重新搜索岗位」，或点左侧「重新上传简历」调整求职方向。': 'No matching jobs found. Search again or upload a new resume to adjust your career direction.', '多数公开岗位没有写薪资和签证信息。这两项只在岗位写明时用来筛选，没写的会标为「需要核实」。': 'Many public job posts omit salary and visa information. These fields are filtered only when available; otherwise they are marked Needs Verification.', '题目用英文作答更接近真实面试，中文也可以。每道题都会标明出处。': 'Answering in English is closer to a real interview, but Chinese is also accepted. Each question shows its source.', '行为题建议按「情境 → 任务 → 行动 → 结果」讲；技术题讲清步骤、工具和怎么验证。': 'For behavioral questions, use Situation → Task → Action → Result. For technical questions, explain steps, tools and verification.', 'Agent 不会替你编这些内容。如果你确实有相关经历，把它写进简历后点左侧「重新上传简历」，再重新润色。': 'The Agent will not invent missing experience. If you have relevant experience, add it to your resume, upload it again and tailor it.', '生成完整版 Resume 与 Cover Letter 文本预览及导出内容。': 'Generate full resume and cover letter previews and export content.', '基于已保存的岗位信息生成礼貌 Follow-up 邮件草稿（严格零编造）。': 'Generate a polite follow-up email draft from saved job details without fabricating information.'})
+
+
+_UI_EN.update({
+    "我会按这个方向帮你筛选新加坡的初级岗位、润色简历、准备模拟面试。目前支持数据和软件两类方向。":
+        "I’ll help you find entry-level jobs in Singapore, tailor your resume, and prepare for interviews. Currently supporting data and software roles.",
+    "先告诉我，<b>你想找什么样的岗位？</b>":
+        "First, tell me <b>what kind of job you want.</b>",
+    "数据分析与数据科学": "Data Analytics & Data Science",
+    "软件开发与 IT": "Software Development & IT",
+    "岗位方向 *": "Career Direction *",
+    "最低月薪（新币，选填，0 表示不限）": "Minimum Monthly Salary (SGD, optional; 0 = no minimum)",
+    "不想填？先用示例档案体验": "Try a Sample Profile Instead",
+    "选择一个岗位方向和具体岗位后，就可以进入下一步。":
+        "Choose a career direction and a specific role to continue.",
+    "你的求职助手": "Your Career Assistant",
+    "上传简历": "Upload Resume",
+    "岗位方向": "Career Direction",
+})
+
+
+_UI_EN.update({
+    "整理了 ": "Prepared ",
+    " 条简历要点（未改写，保留原句），每条都标了经历依据": " resume bullet points (original wording kept), each linked to supporting evidence",
+    " 条简历要点（改写都没通过核实，保留原句），每条都标了经历依据": " resume bullet points (all rewrites failed verification, so original wording was kept), each linked to supporting evidence",
+    " 条简历要点，": " resume bullet points, ",
+    " 条保留原句，每条都标了经历依据": " kept in the original wording, each linked to supporting evidence",
+    "🤖 由 OpenAI 判断答到了哪些要点并写反馈，分数按答到的要点数计算，仅供参考。":
+        "🤖 OpenAI checks which key points your answer covers and writes feedback. The score is based on covered points and is for reference only.",
+    "支持 PDF 或 Word（.docx），不超过 10MB。": "Supports PDF or Word (.docx), up to 10 MB.",
+})
+
+
+def _t(value):
+    """Translate display copy only; internal stored values remain unchanged."""
+    if not isinstance(value, str):
+        return value
+    if st.session_state.get("ui_language", "中文") != "English":
+        return value
+    out = value
+    # Longest first avoids short phrases breaking longer translations.
+    for zh, en in sorted(_UI_EN.items(), key=lambda item: len(item[0]), reverse=True):
+        out = out.replace(zh, en)
+    return out
+
+
+def _install_language_hooks() -> None:
+    """Translate common Streamlit display methods without changing app state values."""
+    from streamlit.delta_generator import DeltaGenerator
+
+    method_names = (
+        "markdown", "title", "header", "subheader", "caption", "write",
+        "info", "success", "warning", "error", "button", "radio",
+        "selectbox", "multiselect", "pills", "text_input", "text_area",
+        "number_input", "date_input", "file_uploader", "download_button",
+        "expander", "popover", "spinner", "status", "metric", "toast",
+        "form_submit_button", "progress", "checkbox", "toggle", "tabs", "segmented_control",
+    )
+    for name in method_names:
+        original = getattr(DeltaGenerator, name, None)
+        if not callable(original) or getattr(original, "_career_agent_i18n", False):
+            continue
+
+        @wraps(original)
+        def translated(self, *args, __original=original, **kwargs):
+            args = list(args)
+            if args and isinstance(args[0], str):
+                args[0] = _t(args[0])
+            for key in ("label", "text", "help", "placeholder", "caption"):
+                if isinstance(kwargs.get(key), str):
+                    kwargs[key] = _t(kwargs[key])
+            return __original(self, *args, **kwargs)
+
+        translated._career_agent_i18n = True
+        setattr(DeltaGenerator, name, translated)
+
+
+def _install_streamlit_language_hooks() -> None:
+    """Translate Streamlit module-level widget copy (not stored values/options)."""
+    names = (
+        "title", "header", "subheader", "caption", "info", "success", "warning",
+        "error", "button", "radio", "selectbox", "multiselect", "pills",
+        "text_input", "text_area", "number_input", "date_input", "file_uploader",
+        "download_button", "expander", "popover", "spinner", "status", "metric",
+        "toast", "form_submit_button", "progress", "checkbox", "toggle",
+        "segmented_control", "tabs",
+    )
+    for name in names:
+        original = getattr(st, name, None)
+        if not callable(original) or getattr(original, "_career_agent_i18n", False):
+            continue
+
+        @wraps(original)
+        def translated(*args, __original=original, **kwargs):
+            args = list(args)
+            if args and isinstance(args[0], str):
+                args[0] = _t(args[0])
+            for key in ("label", "text", "help", "placeholder", "caption"):
+                if isinstance(kwargs.get(key), str):
+                    kwargs[key] = _t(kwargs[key])
+            return __original(*args, **kwargs)
+
+        translated._career_agent_i18n = True
+        setattr(st, name, translated)
+
+
+def _render_language_switcher() -> None:
+    """Top-right language selector; only this control changes UI display language."""
+    st.session_state.setdefault("ui_language", "中文")
+    # Fixed-choice segmented control: unlike selectbox, it has no editable/search input.
+    st.segmented_control(
+        "Language",
+        options=["中文", "English"],
+        key="ui_language",
+        selection_mode="single",
+        label_visibility="collapsed",
+    )
+    _install_language_hooks()
+    _install_streamlit_language_hooks()
+
+def _label(value: object, labels: dict[str, str]) -> str:
+    return _t(labels.get(str(value), str(value)))
 
 
 def _local_candidate_id() -> str:
@@ -315,6 +720,8 @@ ERROR_ACTIONS = {
 
 def _friendly_error(err: Exception) -> str:
     text = str(err)
+    if st.session_state.get("ui_language", "中文") == "English":
+        return text
     if text in ERROR_TEXT:
         return ERROR_TEXT[text]
     for action, name in ERROR_ACTIONS.items():
@@ -619,7 +1026,7 @@ def _render_resume_review(workflow: CareerWorkflow, profile: ConfirmedProfile, j
     if len(versions) > 1:
         with st.expander(f"🕘 历史版本（共 {len(versions)} 版）"):
             labels = {
-                f"第 {n} 版 · {_label(m['review_status'], REVIEW_LABELS)}": m["material_id"]
+                (f"Version {n} · {_label(m['review_status'], REVIEW_LABELS)}" if st.session_state.get("ui_language") == "English" else f"第 {n} 版 · {_label(m['review_status'], REVIEW_LABELS)}"): m["material_id"]
                 for n, m in enumerate(versions, 1)
             }
             picked = st.radio("选择版本", list(labels), index=ids.index(mat_id), label_visibility="collapsed")
@@ -674,6 +1081,8 @@ SKIP_ANSWER = "不知道"  # 面试模块把它当作放弃作答：不再追问
 
 def _zh(text: str) -> str:
     text = text.strip()
+    if st.session_state.get("ui_language", "中文") == "English":
+        return text
     if text in FEEDBACK_ZH:
         return FEEDBACK_ZH[text]
     for pattern, repl in _FEEDBACK_PATTERNS:
@@ -881,7 +1290,7 @@ def _evidence_line(idx: int, line: dict, evidence: dict[str, dict]) -> None:
         text_col.markdown(f"**{idx}.** {line['text']}")
         for fid in line["fact_ids"]:
             fact = evidence.get(fid)
-            with chip_col.popover(f"📎 依据 {fid}", use_container_width=True):
+            with chip_col.popover((f"📎 Evidence {fid}" if st.session_state.get("ui_language") == "English" else f"📎 依据 {fid}"), use_container_width=True):
                 if fact is None:
                     st.warning("档案里找不到这条经历，请检查编号。")
                 else:
@@ -988,7 +1397,7 @@ def _render_application_card(
                 st.markdown("未关联" if not versions else f"未关联（这个岗位有 {len(versions)} 版）")
             else:
                 n = versions.index(sent) + 1
-                with st.popover(f"第 {n} 版 · {_label(sent['review_status'], REVIEW_LABELS)}", use_container_width=True):
+                with st.popover((f"Version {n} · {_label(sent['review_status'], REVIEW_LABELS)}" if st.session_state.get("ui_language") == "English" else f"第 {n} 版 · {_label(sent['review_status'], REVIEW_LABELS)}"), use_container_width=True):
                     for line in sent["draft"]["resume"]:
                         st.markdown(f"- {html.escape(line['text'])}")
         with c2:
@@ -1213,7 +1622,7 @@ def _render_onboarding_experience(workflow: CareerWorkflow, profile: ConfirmedPr
             "上传简历", type=["pdf", "docx"], label_visibility="collapsed",
         )
         st.markdown(
-            '<div class="onb-hint">支持 <b>PDF</b> 或 <b>Word（.docx）</b>，不超过 10MB。</div>',
+            _t('<div class="onb-hint">支持 <b>PDF</b> 或 <b>Word（.docx）</b>，不超过 10MB。</div>'),
             unsafe_allow_html=True,
         )
         earlier = st.session_state.get("onboarding_file_name")
@@ -1471,6 +1880,57 @@ def main() -> None:
       padding-top:2.35rem;
       padding-bottom:4rem;
     }
+
+    /* Keep the Streamlit header from intercepting the fixed language selector. */
+    [data-testid="stHeader"] { pointer-events:none !important; }
+    [data-testid="stHeader"] button,
+    [data-testid="stHeader"] a,
+    [data-testid="stHeader"] [role="button"] { pointer-events:auto !important; }
+    /* Fixed two-choice language switcher: no text-entry or search field. */
+    .st-key-ui_language {
+      position:fixed;
+      top:10px;
+      right:94px;
+      z-index:2147483000;
+      width:148px;
+      padding:0;
+      background:transparent;
+      pointer-events:auto !important;
+    }
+    .st-key-ui_language [data-testid="stSegmentedControl"] {
+      margin:0 !important;
+    }
+    .st-key-ui_language label { display:none !important; }
+    .st-key-ui_language [data-testid="stSegmentedControl"] > div {
+      display:flex !important;
+      flex-wrap:nowrap !important;
+      gap:0 !important;
+      border:1px solid #d6e1ea !important;
+      border-radius:12px !important;
+      background:#fff !important;
+      box-shadow:0 4px 14px rgba(41,70,94,.08);
+      overflow:hidden;
+    }
+    .st-key-ui_language [data-testid="stSegmentedControl"] button {
+      flex:1 1 0 !important;
+      min-width:0 !important;
+      min-height:38px !important;
+      padding:0 6px !important;
+      border:0 !important;
+      border-radius:0 !important;
+      font-size:12px !important;
+      white-space:nowrap !important;
+      color:#29465e !important;
+      background:transparent !important;
+      cursor:pointer !important;
+    }
+    .st-key-ui_language [data-testid="stSegmentedControl"] button[aria-checked="true"],
+    .st-key-ui_language [data-testid="stSegmentedControl"] button[aria-pressed="true"] {
+      background:#dceaf5 !important;
+      color:#23445f !important;
+      font-weight:650 !important;
+    }
+    .st-key-ui_language [data-testid="stElementToolbar"] { display:none !important; }
 
     h1,h2,h3 {
       color:var(--ink-strong);
@@ -1786,6 +2246,8 @@ def main() -> None:
     }
     </style>
     """, unsafe_allow_html=True)
+
+    _render_language_switcher()
 
     # 侧边栏：品牌、页面导航，最下面是重新上传简历
     with st.sidebar:
