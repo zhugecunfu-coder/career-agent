@@ -34,6 +34,7 @@ _KEYS = {
 _DIMENSIONS = {
     "技术": Dimension.TECHNICAL, "行为": Dimension.BEHAVIORAL,
     "情景": Dimension.SITUATIONAL, "动机": Dimension.MOTIVATION,
+    "motivational": Dimension.MOTIVATION, "behavioural": Dimension.BEHAVIORAL,
 }
 _LINE = re.compile(r"^\s*([^:：]{1,20})\s*[:：]\s*(.*)$")
 

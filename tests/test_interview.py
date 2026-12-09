@@ -1,5 +1,6 @@
 import sqlite3
 import unittest
+from pathlib import Path
 
 from career_agent.contracts import AdapterError, InterviewPrompt, QuestionSource
 from career_agent.demo_adapters import DEMO_MATCHES, DEMO_PROFILE, DemoJobMatcher, DemoMaterials
@@ -8,6 +9,8 @@ from career_agent.interview import (
 )
 from career_agent.storage import SQLiteHistory
 from career_agent.workflow import CareerWorkflow
+
+QUESTION_FILE = Path(__file__).resolve().parents[1] / "data" / "manual_questions.json"
 
 TEXT = """
 Q: How would you validate a SQL query behind a weekly dashboard?
@@ -91,6 +94,21 @@ class InterviewTests(unittest.TestCase):
         context = TargetContext(DEMO_PROFILE, DEMO_MATCHES[0].job)
         with self.assertRaises(AdapterError):
             engine.assess(context, stale, "answer")
+
+    def test_question_type_spelling_variants_are_accepted(self):
+        records = ManualImportSource.from_text(
+            "Q: Why this company?\nType: motivational\nSource: Synthetic report\nCitation: Notes\n\n"
+            "Q: Tell me about a conflict.\nType: Behavioural\nSource: Synthetic report\nCitation: Notes"
+        ).fetch("", "")
+        self.assertEqual([str(r.dimension) for r in records], ["motivation", "behavioral"])
+
+    def test_team_question_bank_loads(self):
+        # The app loads this file at start-up; one bad record stops the whole team module.
+        source = ManualImportSource.from_json(QUESTION_FILE)
+        records = source.fetch("", "")
+        self.assertTrue(records)
+        for record in records:
+            self.assertTrue(record.source.url or record.source.citation, record.text)
 
 
 if __name__ == "__main__":

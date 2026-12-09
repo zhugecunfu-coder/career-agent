@@ -5,7 +5,6 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
-from weakref import ref
 
 from ..contracts import AdapterError, CandidateFact, Job
 from ..llm import get_llm
