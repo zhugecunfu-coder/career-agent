@@ -552,6 +552,7 @@ _UI_EN_PATTERNS = tuple((re.compile(p), r) for p, r in (
     (r"未关联（这个岗位有 (\d+) 版）", r"Not linked (this job has \1 versions)"),
     (r"第 (\d+) 条的改写没有通过核实（可能改了数字或加了原文没有的内容），已保留原句。",
      r"The rewrite of item \1 failed the checks (it may have changed a number or added something new), so the original was kept."),
+    (r"第 (\d+) 条原句已经清楚，没有改动。", r"Item \1 already read clearly, so it was left unchanged."),
     (r"第 (\d+) 版", r"Version \1"),
     # Interview
     (r"第 (\d+) / (\d+) 题", r"Question \1 of \2"),
@@ -1016,7 +1017,7 @@ def _first_open_step(steps: tuple[ProgressStep, ...]) -> ProgressStep | None:
 
 
 # Notes from career_agent/polishing.py. The first group means nothing was rewritten;
-# "第 N 条…" means that one line kept its original wording.
+# "第 N 条…" means that one line kept its original wording (rejected, or returned unchanged).
 POLISH_SKIPPED_NOTES = ("未安装 OpenAI SDK", "未配置 OpenAI", "模型暂时不可用")
 POLISH_KEPT_LINE_NOTE = "第 "
 
@@ -1027,9 +1028,12 @@ def _materials_summary(draft) -> str:
     notes = [i[len(NOTE_PREFIX):] for i in draft.pending_items if i.startswith(NOTE_PREFIX)]
     if any(note.startswith(POLISH_SKIPPED_NOTES) for note in notes):
         return f"整理了 {total} 条简历要点（未改写，保留原句），每条都标了经历依据"
-    kept = sum(1 for note in notes if note.startswith(POLISH_KEPT_LINE_NOTE))
-    if kept >= total:
+    kept_notes = [note for note in notes if note.startswith(POLISH_KEPT_LINE_NOTE)]
+    kept = len(kept_notes)
+    if kept >= total and all("没有通过核实" in note for note in kept_notes):
         return f"整理了 {total} 条简历要点（改写都没通过核实，保留原句），每条都标了经历依据"
+    if kept >= total:
+        return f"整理了 {total} 条简历要点（未改写，保留原句），每条都标了经历依据"
     if kept:
         return f"润色了 {total - kept} 条简历要点，{kept} 条保留原句，每条都标了经历依据"
     return f"润色了 {total} 条简历要点，每条都标了经历依据"

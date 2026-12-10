@@ -82,6 +82,7 @@ def test_job_match_reasons_and_gaps_are_translated(english, description, needs_v
 @pytest.mark.parametrize("note", [
     "未配置 OpenAI，保留原句，没有改写。",
     "第 2 条的改写没有通过核实（可能改了数字或加了原文没有的内容），已保留原句。",
+    "第 3 条原句已经清楚，没有改动。",
     "你的经历和这个岗位没有对得上的关键词，先放了第一条经历，请确认它是否相关。",
 ])
 def test_tailoring_notes_are_translated(english, note):

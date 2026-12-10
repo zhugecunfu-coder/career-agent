@@ -20,12 +20,14 @@ class PolishTests(unittest.TestCase):
             content = json.loads(user)
             if purpose == "C: resume polish":
                 return {"lines": [content[0].replace("Assisted", "Supported"), content[1].replace("Prepared", "Led production of")]}
-            return {"1": True, "2": False}
+            if purpose == "C: resume polish retry":  # only row 2 is retried, and overstated again
+                return {"lines": [content[0].replace("Prepared", "Led production of")]}
+            return {"1": True, "2": False} if purpose == "C: exaggeration audit" else {"2": False}
         self.client.complete_json.side_effect = complete
         result = polish(self.draft)
         self.assertEqual(result.resume[0], DraftLine("Supported Jordan Tan with SQL.", ("F1",)))
         self.assertEqual(result.resume[1], self.draft.resume[1])
-        self.assertEqual(self.client.complete_json.call_count, 2)
+        self.assertEqual(self.client.complete_json.call_count, 4)
         self.assertTrue(result.pending_items[-1].startswith(NOTE_PREFIX))
         self.assertIn("第 2 条", result.pending_items[-1])
 
@@ -51,6 +53,44 @@ class PolishTests(unittest.TestCase):
                 patch("builtins.input", side_effect=AssertionError("polish asked for input")):
             result = polish(self.draft)
         self.assertEqual(result.resume[1].text, "Produced 3 reports.")
+
+    def test_rejected_line_gets_one_lighter_retry(self):
+        def complete(system, user, *, purpose):
+            content = json.loads(user)
+            if purpose == "C: resume polish":
+                return {"lines": [content[0].replace("Assisted", "Supported"), content[1].replace("Prepared", "Led production of")]}
+            if purpose == "C: resume polish retry":
+                self.assertEqual(len(content), 1)
+                return {"lines": [content[0].replace("Prepared", "Produced")]}
+            return {"1": True, "2": False} if purpose == "C: exaggeration audit" else {"2": True}
+        self.client.complete_json.side_effect = complete
+        result = polish(self.draft)
+        self.assertEqual(result.resume[1].text, "Produced 3 reports.")
+        self.assertFalse([i for i in result.pending_items if "第 2 条" in i])
+
+    def test_line_returned_unchanged_is_not_counted_as_polished(self):
+        from career_agent.ui import _materials_summary
+        self.client.complete_json.side_effect = lambda system, user, *, purpose: (
+            {"lines": [x.replace("Prepared", "Produced") if i == 0 else x for i, x in enumerate(json.loads(user))]}
+            if purpose == "C: resume polish" else {"1": True, "2": True}
+        )
+        result = polish(self.draft)
+        self.assertEqual(result.resume, self.draft.resume)  # row 1 had no "Prepared"; row 2 came back as is
+        self.assertIn("第 2 条原句已经清楚，没有改动。", result.pending_items[-1])
+        self.assertNotIn("没有通过核实", " ".join(result.pending_items))
+        self.assertEqual(_materials_summary(result), "整理了 2 条简历要点（未改写，保留原句），每条都标了经历依据")
+
+    def test_rewrite_that_drops_a_limiting_word_is_not_used(self):
+        # gpt-4o-mini sometimes turns "about 6 hours" into "6 hours" and the audit lets it pass.
+        draft = MaterialDraft("j", (DraftLine("Cut report time from about 6 hours to 1 hour.", ("F1",)),
+                                    DraftLine("Helped run models in R.", ("F2",))), ())
+        self.client.complete_json.side_effect = lambda system, user, *, purpose: (
+            {"lines": [x.replace("about ", "").replace("Helped run", "Ran") for x in json.loads(user)]}
+            if purpose == "C: resume polish" else {"1": True, "2": True}
+        )
+        result = polish(draft)
+        self.assertEqual(result.resume, draft.resume)
+        self.assertIn("第 2 条", result.pending_items[-1])
 
     def test_without_model_keeps_wording_and_says_why(self):
         with patch("career_agent.polishing.get_llm", return_value=None):
