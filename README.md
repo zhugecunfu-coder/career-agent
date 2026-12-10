@@ -61,7 +61,7 @@ uv run --locked --offline --no-cache --env-file .env streamlit run career_agent/
 | 功能 | 启用模型时 | 未配置或模型出错时 |
 |---|---|---|
 | 整理简历经历 | 模型从简历中整理经历，每条都要能在原文中找到 | 按行拆分 |
-| 润色简历要点 | 发送前遮盖姓名、联系方式和证件号；改了数字或没通过核实的句子保留原句 | 保留原句，页面注明没有改写 |
+| 润色简历要点 | 发送前遮盖姓名、联系方式和证件号。改写必须保留原句的数字和 about、helped、basic 这类限定词，再由模型逐条检查有没有夸大；没通过的句子用更保守的要求再改一次，仍不通过就保留原句。模型原样返回的句子不算作润色 | 保留原句，页面注明没有改写 |
 | 批改面试回答 | 发送前遮盖联系方式；模型只判断答到了哪些要点，分数按答到的要点数计算 | 按规则打分 |
 
 各模块通过 `career_agent/llm.py` 的 `get_llm()` 调用模型，超时和出错的处理方式见 `docs/interfaces.md`。每次调用的 token 用量记录在 `.career-agent-llm-usage.jsonl`，用于估算额度。`.env` 和用量记录都不进 Git，不要把密钥写进代码。
@@ -102,7 +102,11 @@ The matcher returns the shared `tuple[JobMatch, ...]` contract. Its explainable
 heuristic score (role-title match 40%, confirmed skill evidence 35%, location
 15%, experience/seniority 10%) is included in `match_reasons` because the shared
 `JobMatch` type has no numeric score field. Unrelated title families are excluded;
-senior roles are excluded when the target is junior/graduate. It is a ranking aid, not a probability of being hired.
+senior roles are excluded when the target is junior/graduate. Close titles get part
+of the role points (for example DevOps Engineer earns 75% for a Cloud Engineer
+target). Senior, Lead, Principal and similar titles earn 75% of the role points and
+no experience points. Skill evidence is divided by at least 6, so a job that lists
+only one recognised skill cannot earn full skill points. It is a ranking aid, not a probability of being hired.
 Unknown salary and visa sponsorship remain in `unknown_fields`; if a minimum
 salary or sponsorship need cannot be verified, that uncertainty is also stated
 in `gaps`. Only explicitly stated monthly SGD salary or explicit sponsorship
