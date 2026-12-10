@@ -1,12 +1,29 @@
 # SC6117 Career Agent
 
-Track 4 Career Agent 的首版集成原型。它用一份合成简历和两个新加坡初级数据分析岗位演示「确认档案 → 查找和选择岗位 → 生成带证据的简历与求职信草稿 → 模拟面试 → 保存投递记录」。第二个岗位用于验证换岗。
+Track 4 Career Agent：帮新加坡的应届求职者完成「上传简历 → 查找和选择岗位 → 生成带证据的简历与求职信 → 模拟面试 → 记录投递和跟进」。
 
-当前实现暂用 Python 3.12、命令行和本地 SQLite。内置演示使用占位岗位链接、通用面试题、按回答关键词选择的反馈和预写的参考答案。交互入口也可以读取结构化档案，逐个加载 B、C、D 的适配器。
+- **网页界面**（Streamlit，中文 / English 可切换）是主要入口。岗位来自 Careers@Gov 的公开岗位数据，联网失败时依次使用本地缓存和合成样例。
+- **OpenAI 是可选的**：配置后用于整理简历经历、润色简历要点和批改面试回答，每一步都有程序检查；不配置时全部改用规则版，流程照样能走完。
+- **每条简历内容都能追溯到原文**：每一行都标注来自哪条经历；润色后的句子要通过数字、限定词和夸大检查，否则保留原句。岗位要求在简历里找不到依据的，会列为「需要核实」，不会写进简历。
+- **面试题库**：`data/manual_questions.json` 收录 72 道标明出处的题目（其中 Shopee 26 道、TikTok 21 道），出题时还会根据岗位描述生成题目，每道题都标注来源。
+- **命令行** 保留一套固定的合成样例（两个虚构岗位），用于离线复现和自动测试。
 
-## 本地运行
+技术栈：Python 3.12、`uv`、Streamlit、本地 SQLite。
 
-安装 Python 3.12 和 `uv`，在仓库根目录运行以下命令。第一次 `uv sync` 需要联网，下载网页界面使用的 Streamlit 等依赖；装好后样例可离线运行，无需配置凭据。
+## 快速开始：网页界面
+
+安装 Python 3.12 和 `uv`，在仓库根目录运行：
+
+```powershell
+uv sync --locked
+uv run --locked --offline --no-cache streamlit run career_agent/ui.py
+```
+
+第一次 `uv sync` 需要联网下载依赖。搜索岗位时需要联网读取 Careers@Gov 数据；断网时使用上次的缓存，没有缓存则使用合成样例，并在页面上标明「合成数据」。要启用 OpenAI，见下文「可选：接入 OpenAI」。
+
+## 命令行（合成样例）
+
+以下命令无需联网和凭据，使用固定的合成简历和两个虚构岗位，适合复现和检查。
 
 ```powershell
 uv sync --locked
@@ -35,13 +52,9 @@ uv run --locked --offline --no-cache python -m career_agent
 
 ## 网页界面
 
-```powershell
-uv run --locked --offline --no-cache streamlit run career_agent/ui.py
-```
+启动命令见「快速开始」。浏览器会打开 `http://localhost:8501`，右上角可以切换中文和 English；切到 English 后，AI 批改反馈也用英文。第一次打开先走两页引导：选择岗位方向和城市，再上传 PDF 或 Word 简历（也可以直接粘贴文字）。配置了 OpenAI 时由模型从简历中整理经历，每条都要能在原文中找到；未配置时按行拆分。
 
-浏览器会打开 `http://localhost:8501`。第一次打开先走两页引导：选择岗位方向和城市，再上传 PDF 或 Word 简历（也可以直接粘贴文字）。配置了 OpenAI 时由模型从简历中整理经历，每条都要能在原文中找到；未配置时按行拆分。
-
-之后进入工作台，左侧边栏按四步导航：岗位发现 → 简历润色 → 模拟面试 → 投递追踪，顶部显示当前岗位。侧边栏底部的「重新上传简历」可以更换简历或求职方向。界面和交互模式共用仓库根目录的 `.career-agent.sqlite3`，上传的档案保存在 `.career-agent-profile.json`，两者都不进 Git。
+之后进入工作台，左侧边栏按四步导航：岗位发现 → 简历润色 → 模拟面试 → 投递追踪，顶部显示当前岗位。每个岗位卡片可以展开评分明细，并链接到原始招聘页面。简历润色页逐条对照原文和润色版，由用户选择用哪一版后确认；投递记录会关联确认过的简历版本。侧边栏底部的「重新上传简历」可以更换简历或求职方向。界面和交互模式共用仓库根目录的 `.career-agent.sqlite3`，上传的档案保存在 `.career-agent-profile.json`，两者都不进 Git。
 
 拉取新代码后如果依赖有变化（例如新增的 `pypdf` 和 `python-docx`），先在仓库根目录运行一次 `uv sync --locked`，否则网页可能无法启动。
 
@@ -73,7 +86,18 @@ uv sync --locked
 uv run --locked --offline --no-cache python -m pytest -q
 ```
 
-`uv sync --locked` 会装上开发依赖 pytest，只需在第一次或依赖变化后运行。测试覆盖显式选岗、换岗、失败重试、重启恢复、档案变更、从命令行加载独立的 B、C、D 适配器，以及 B 的岗位匹配规则。测试使用合成数据。
+`uv sync --locked` 会装上开发依赖 pytest，只需在第一次或依赖变化后运行。测试覆盖显式选岗、换岗、失败重试、重启恢复、档案变更、从命令行加载独立的 B、C、D 适配器、B 的岗位匹配规则、润色的各项检查（数字、限定词、夸大检查和重试）、面试批改，以及网页英文模式不残留中文。测试使用合成数据和模拟的模型回复，不调用 OpenAI。
+
+## 已知局限
+
+以下问题是测试中实际发现的，尚未解决：
+
+- **经验年限的显示和打分**：岗位写「Experience: 02-05 year(s)」时，评分明细显示「0–2 年」并给满分；「At least 3 to 5 years」被读成至少 5 年。程序也不会核对求职者本人的工作年限。
+- **薪资和签证几乎都未知**：缓存的 2194 个 Careers@Gov 岗位中，只有 2 个写明了月薪，按薪资筛选基本用不上，签证担保同样标为「需要核实」。
+- **技能识别靠关键词**：换一种说法的经历（例如 "Built web apps… deployed them on the cloud"）可能一个技能都识别不出来。
+- **润色偏保守**：夸大检查有时会把意思相同的改写判为夸大（例如 "Built" 改成 "Developed"），这类句子会保留原句。
+- **面试批改**：答非所问的回答会得到低分，但页面不会明确指出「答非所问」。
+- **只支持新加坡岗位**；匹配分是排序参考，不代表录用概率。
 
 ## 模块接入
 
@@ -83,15 +107,14 @@ uv run --locked --offline --no-cache python -m pytest -q
 uv run --locked --offline --no-cache python -m career_agent --integration team_adapters --profile "C:\path\to\profile.json"
 ```
 
-加载自定义档案时，接入模块需提供 B 的 `matcher`。C 的 `materials` 和 D 的 `interviews` 可陆续加入，启动时会显示当前使用的适配器。E 直接调用 `CareerWorkflow`。数据文件可放在仓库外，通过 `--profile` 或 `--db` 指定绝对路径。
-
-真实岗位、材料和面试适配器由各组员交付。拿到这些实现后，再用真实输入走完整流程并进行独立验收。
+`team_adapters.py` 汇集了全组的实现：B 的 `matcher`（`team_job_search.py`）、C 的 `materials`（`career_agent/materials.py` 和 `polishing.py`）、D 的 `interviews`（`career_agent/interview/`）。网页界面直接加载这些模块。加载自定义档案时，接入模块至少需提供 B 的 `matcher`，启动时会显示当前使用的适配器。数据文件可放在仓库外，通过 `--profile` 或 `--db` 指定绝对路径。
 
 ## B module: Singapore job search and matching
 
 B is implemented in the root-level `team_job_search.py` and exports the adapter
 instance `matcher`, matching `career_agent.contracts.JobMatcher.search(profile)`.
-It uses a deterministic **synthetic Singapore fixture** by default; these sample
+It reads Careers@Gov vacancies by default (see "Switching data sources" below).
+A deterministic **synthetic Singapore fixture** is the fallback; its sample
 companies, roles and `example.com` links are not real vacancies.
 
 ```powershell
