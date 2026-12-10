@@ -109,3 +109,19 @@ def test_own_resume_replaces_the_sample_id(monkeypatch):
     mine = replace(DEMO_PROFILE, candidate_id="local-mine")
     assert ui._candidate_id_for(mine, own_facts) == "local-mine"
     assert ui._candidate_id_for(None, own_facts) == "local-test"
+
+
+def test_later_pages_only_remind_about_an_unconfirmed_resume(english):
+    from career_agent.workflow import ProgressStep, StepState
+
+    steps = (
+        ProgressStep("profile", StepState.DONE, False), ProgressStep("job", StepState.DONE, False),
+        ProgressStep("materials", StepState.STARTED, False, "review"),
+        ProgressStep("interview", StepState.READY, True), ProgressStep("application", StepState.READY, False),
+    )
+    materials = steps[2]
+    assert ui._can_act_after(steps, materials, "模拟面试")
+    assert ui._can_act_after(steps, materials, "投递追踪")
+    assert not ui._can_act_after(steps, materials, "岗位发现")  # earlier page keeps the main button
+    for text in (f"ℹ️ 「{ui.STEP_NAMES['materials']}」还没完成，不影响这一页的操作", ui.LATER_PAGE_REMINDERS["materials"]):
+        assert not CJK.search(ui._t(text)), text

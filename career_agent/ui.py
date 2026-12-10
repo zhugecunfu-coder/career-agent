@@ -215,6 +215,9 @@ _UI_EN = {
     "轮到你：": "Your turn: ",
     "这一步需要你本人确认，Agent 不会替你做决定。请在下方操作。": "This step needs your confirmation. The Agent will not decide for you. Continue below.",
     "这一步需要你本人确认，Agent 不会替你做决定。": "This step needs your confirmation. The Agent will not decide for you.",
+    "可以先在这一页操作，之后再回去完成。": "You can use this page now and finish that step later.",
+    "投递前记得回去确认简历：投递记录会关联你确认过的简历版本。":
+        "Confirm your resume before you apply: the application record links to the version you confirm.",
     "✨ 润色我的简历": "✨ Tailor My Resume",
     "▶ 让 Agent 执行": "▶ Run Agent",
     "去「": "Go to “",
@@ -544,6 +547,7 @@ _UI_EN_PATTERNS = tuple((re.compile(p), r) for p, r in (
     (r"整理了 (\d+) 条简历要点（改写都没通过核实，保留原句），每条都标了经历依据",
      r"Prepared \1 resume bullet points in the original wording (no rewrite passed the checks), each linked to its evidence"),
     (r"去「([^」]+)」", r"Go to “\1”"),
+    (r"「([^」]+)」还没完成，不影响这一页的操作", r"“\1” is not finished yet, but you can still use this page"),
     # Resume tailoring
     (r"Agent 从你的 (\d+) 条经历里，挑出了和「(.+?)」最相关的 (\d+) 条。",
      r"From your \1 experience items, the Agent picked the \3 most relevant to “\2”. "),
@@ -1016,6 +1020,21 @@ def _first_open_step(steps: tuple[ProgressStep, ...]) -> ProgressStep | None:
     return next((s for s in steps if s.state is not StepState.DONE), None)
 
 
+# Shown on a later page while an earlier step is still open.
+LATER_PAGE_REMINDERS = {
+    "materials": "投递前记得回去确认简历：投递记录会关联你确认过的简历版本。",
+}
+
+
+def _can_act_after(steps: tuple[ProgressStep, ...], open_step: ProgressStep, page: str) -> bool:
+    """True on a page that comes after the open step and can already be used."""
+    keys = [s.key for s in steps]
+    here = [s for s in steps if STEP_PAGES[s.key] == page]
+    return any(
+        s.state is not StepState.LOCKED and keys.index(s.key) > keys.index(open_step.key) for s in here
+    )
+
+
 # Notes from career_agent/polishing.py. The first group means nothing was rewritten;
 # "第 N 条…" means that one line kept its original wording (rejected, or returned unchanged).
 POLISH_SKIPPED_NOTES = ("未安装 OpenAI SDK", "未配置 OpenAI", "模型暂时不可用")
@@ -1100,6 +1119,14 @@ def _render_agent_card(
             label = "✨ 润色我的简历" if keys == ["materials"] else "▶ 让 Agent 执行"
             if right.button(label, type="primary", use_container_width=True, key="agent_run"):
                 _run_agent(workflow, plan)
+        elif open_step is not None and _can_act_after(steps, open_step, page):
+            # An earlier step is still open, but this page works without it: remind, don't block.
+            left.markdown(f"ℹ️ 「{STEP_NAMES[open_step.key]}」还没完成，不影响这一页的操作")
+            left.caption(LATER_PAGE_REMINDERS.get(open_step.key, "可以先在这一页操作，之后再回去完成。"))
+            right.button(
+                f"去「{STEP_NAMES[open_step.key]}」", use_container_width=True,
+                key="agent_goto", on_click=_go_to_page, args=(STEP_PAGES[open_step.key],),
+            )
         elif open_step is not None:
             left.markdown(f"**🙋 轮到你：{HUMAN_ACTIONS[open_step.key]}**")
             if STEP_PAGES[open_step.key] == page:
