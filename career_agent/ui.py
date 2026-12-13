@@ -30,6 +30,7 @@ from career_agent.contracts import (
 from career_agent.demo_adapters import DEMO_PROFILE
 from career_agent.integration import IntegrationError, load_adapters
 from career_agent.llm import get_llm
+from career_agent.matching_policy import MatchingPolicy, PRESETS
 from career_agent.interview.evaluator import FEEDBACK_LANGUAGE
 from career_agent.polishing import NOTE_PREFIX
 from career_agent.profile_intake import ResumeReadError, extract_facts, read_resume
@@ -997,13 +998,13 @@ def _render_stepper(steps: tuple[ProgressStep, ...], page: str) -> None:
         )
 
 
-def _search_jobs(workflow: CareerWorkflow, profile: ConfirmedProfile) -> None:
+def _search_jobs(workflow: CareerWorkflow, profile: ConfirmedProfile) -> bool:
     """按当前档案搜索岗位；上次选过的岗位还在结果里时，自动恢复选择。"""
     try:
         matches = workflow.search()
     except WorkflowError as err:
         st.error(_friendly_error(err))
-        return
+        return False
     st.session_state["last_matches"] = matches
     st.session_state["matches_profile"] = profile
     saved_id = st.session_state.get("last_selected_job_id")
@@ -1012,6 +1013,76 @@ def _search_jobs(workflow: CareerWorkflow, profile: ConfirmedProfile) -> None:
             workflow.select_job(saved_id)
         except WorkflowError:
             pass
+    return True
+
+
+_RANKING_MODES = {
+    "classic": "经典排序", "balanced": "均衡排序", "salary": "薪资优先",
+    "location": "地点优先", "skills": "技能优先", "role": "职业优先",
+    "experience": "经验优先", "custom": "自定义权重",
+}
+_RANKING_DIMENSIONS = ("职业相关性", "技能匹配", "薪资", "地点", "经验")
+_UI_EN.update({
+    "排序偏好": "Ranking Preferences", "排序模式": "Ranking Mode",
+    "经典排序": "Classic", "均衡排序": "Balanced", "薪资优先": "Salary Priority",
+    "地点优先": "Location Priority", "技能优先": "Skills Priority",
+    "职业优先": "Role Priority", "经验优先": "Experience Priority",
+    "自定义权重": "Custom", "职业相关性": "Role Relevance", "技能匹配": "Skill Matching",
+    "薪资": "Salary", "地点": "Location", "经验": "Experience",
+    "偏好工作区域（选填）": "Preferred Area (Optional)",
+    "目标月薪（新币，0 表示不设置）": "Target Monthly Salary (SGD, 0 = unset)",
+    "应用排序并搜索": "Apply Ranking and Search",
+    "当前生效配置": "Active Ranking Policy", "权重合计必须为100。": "Weights must sum to 100.",
+    "目标月薪不能低于最低接受月薪。": "Target salary must not be below your minimum salary.",
+    "排序设置已应用。": "Ranking preferences applied.",
+    "排序设置未应用，保留原搜索结果。": "Ranking was not applied; previous results retained.",
+    "新档案的最低薪资高于旧目标薪资，已清除目标薪资。": "The previous target salary was cleared because the new profile has a higher minimum salary.",
+})
+
+
+def _render_ranking_preferences(workflow: CareerWorkflow, profile: ConfirmedProfile) -> None:
+    matcher = workflow._matcher  # same optional adapter capability as the CLI
+    configure = getattr(matcher, "configure_ranking", None)
+    active = getattr(matcher, "policy", None)
+    if not callable(configure) or not isinstance(active, MatchingPolicy):
+        return
+    # A profile-specific widget namespace avoids carrying invalid salary settings
+    # from an earlier candidate. Applied policy remains on the session's matcher.
+    namespace = f"ranking_{id(workflow)}_{hash(profile)}"
+    with st.expander("排序偏好", expanded=True):
+        st.caption(_t("当前生效配置") + ": " + _t(_RANKING_MODES[active.mode])
+                   + " | " + " · ".join(f"{_t(label)} {weight}%" for label, weight in zip(_RANKING_DIMENSIONS, active.weights)))
+        mode = st.selectbox("排序模式", list(_RANKING_MODES),
+                            index=list(_RANKING_MODES).index(active.mode),
+                            format_func=lambda m: _t(_RANKING_MODES[m]), key=namespace + "_mode")
+        if mode == "custom":
+            cols = st.columns(5)
+            weights = tuple(int(col.number_input(label, min_value=0, max_value=100,
+                                value=active.weights[i], step=1, key=namespace + f"_w{i}"))
+                            for i, (col, label) in enumerate(zip(cols, _RANKING_DIMENSIONS)))
+        else:
+            weights = PRESETS[mode]
+            st.caption(" · ".join(f"{_t(label)} {weight}%" for label, weight in zip(_RANKING_DIMENSIONS, weights)))
+        area = st.text_input("偏好工作区域（选填）", value=active.preferred_area,
+                             key=namespace + "_area")
+        target = int(st.number_input("目标月薪（新币，0 表示不设置）", min_value=0,
+                                     value=active.target_salary or 0, step=100, key=namespace + "_target"))
+        minimum = profile.preferences.minimum_monthly_salary_sgd
+        valid = sum(weights) == 100 and (not target or minimum is None or target >= minimum)
+        if sum(weights) != 100:
+            st.warning("权重合计必须为100。")
+        if target and minimum is not None and target < minimum:
+            st.warning("目标月薪不能低于最低接受月薪。")
+        if st.button("应用排序并搜索", key=namespace + "_apply", disabled=not valid, type="primary"):
+            policy = MatchingPolicy(mode, weights, area.strip(), target or None)
+            policy.validate_minimum(minimum)
+            configure(policy)
+            if _search_jobs(workflow, profile):
+                _flash("排序设置已应用。")
+                st.rerun()
+            else:
+                configure(active)
+                st.warning("排序设置未应用，保留原搜索结果。")
 
 
 def _agent_plan(steps: tuple[ProgressStep, ...]) -> list[ProgressStep]:
@@ -2563,6 +2634,13 @@ def main() -> None:
 
     # 进入岗位发现页时，按引导里填的方向和经历自动列出岗位；档案改了会重新搜索。
     if page == "岗位发现" and st.session_state.get("matches_profile") != profile:
+        policy = getattr(workflow._matcher, "policy", None)
+        if isinstance(policy, MatchingPolicy):
+            try:
+                policy.validate_minimum(profile.preferences.minimum_monthly_salary_sgd)
+            except ValueError:
+                workflow._matcher.configure_ranking(MatchingPolicy(policy.mode, policy.weights, policy.preferred_area))
+                st.warning("新档案的最低薪资高于旧目标薪资，已清除目标薪资。")
         _search_jobs(workflow, profile)
 
     page_names = {
@@ -2593,6 +2671,7 @@ def main() -> None:
 
     # ==================== 页面 1：岗位匹配与选岗 ====================
     if page == "岗位发现":
+        _render_ranking_preferences(workflow, profile)
 
         if st.button("↻ 重新搜索岗位"):
             _search_jobs(workflow, profile)

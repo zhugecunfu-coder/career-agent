@@ -54,7 +54,7 @@ uv run --locked --offline --no-cache python -m career_agent
 
 启动命令见「快速开始」。浏览器会打开 `http://localhost:8501`，右上角可以切换中文和 English；切到 English 后，AI 批改反馈也用英文。第一次打开先走两页引导：选择岗位方向和城市，再上传 PDF 或 Word 简历（也可以直接粘贴文字）。配置了 OpenAI 时由模型从简历中整理经历，每条都要能在原文中找到，概括改变了原意的改用原文；未配置时按行拆分。
 
-之后进入工作台，左侧边栏按四步导航：岗位发现 → 简历润色 → 模拟面试 → 投递追踪，顶部显示当前岗位。每个岗位卡片可以展开评分明细，并链接到原始招聘页面。简历润色页逐条对照原文和润色版，由用户选择用哪一版后确认；投递记录会关联确认过的简历版本。侧边栏底部的「重新上传简历」可以更换简历或求职方向。界面和交互模式共用仓库根目录的 `.career-agent.sqlite3`，上传的档案保存在 `.career-agent-profile.json`，两者都不进 Git。
+之后进入工作台，左侧边栏按四步导航：岗位发现 → 简历润色 → 模拟面试 → 投递追踪，顶部显示当前岗位。每个岗位卡片可以展开评分明细，并链接到原始招聘页面。岗位发现页的「排序偏好」可以选择排序模式（经典、均衡、薪资优先、地点优先等，或自定义五项权重，合计 100），并填写偏好区域和目标月薪，点「应用排序并搜索」后重新排序。简历润色页逐条对照原文和润色版，由用户选择用哪一版后确认；投递记录会关联确认过的简历版本。侧边栏底部的「重新上传简历」可以更换简历或求职方向。界面和交互模式共用仓库根目录的 `.career-agent.sqlite3`，上传的档案保存在 `.career-agent-profile.json`，两者都不进 Git。
 
 拉取新代码后如果依赖有变化（例如新增的 `pypdf` 和 `python-docx`），先在仓库根目录运行一次 `uv sync --locked`，否则网页可能无法启动。
 
@@ -214,3 +214,12 @@ No new job sources or shared contract changes. Existing raw component scores rem
 
 ### Round 3.2
 Missing base locations are retained for verification, not fabricated as Singapore. Explicit nonmatching location text is still excluded; diagnostics include up to ten distinct rejected location samples, unknown locations retained before other filters, and unknown locations among eligible results. Location uncertainty is excluded from confirmed coverage. Target salary must be at least the profile minimum; invalid CLI changes preserve the previous policy. Existing source and shared contracts are unchanged. Unrecognized nonempty location strings still require review; no geographic lookup is performed.
+
+### Web ranking preferences
+
+In Job Discovery, expand **Ranking Preferences**, select a preset or Custom,
+optionally enter a preferred area and target monthly salary, then click **Apply
+Ranking and Search**. Custom weights must sum to 100. A nonzero target salary
+must not be below the profile minimum. Settings apply to the current Streamlit
+session; the selected job and saved application history are not cleared by
+re-ranking. The existing B-module matching algorithm is unchanged.
