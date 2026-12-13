@@ -516,7 +516,7 @@ _UI_EN.update({
 
 _DIMENSIONS_EN = {"技术": "Technical", "行为": "Behavioral", "情景": "Situational", "动机": "Motivation", "通用": "General"}
 _EXPERIENCE_NOTES_EN = {
-    "明确要求 0–2 年经验": "asks for 0–2 years",
+    "初级岗位，不要求经验": "entry-level role, no experience required",
     "初级或应届岗位信号": "entry-level or graduate role",
     "未找到明确经验年限，按中性分处理": "no years stated, so a neutral score",
     "标题是 Senior、Lead 等高级职位，对初级求职者偏高": "a Senior, Lead or similar title, above entry level",
@@ -587,8 +587,10 @@ _UI_EN_PATTERNS = tuple((re.compile(p), r) for p, r in (
     (r"已确认技能匹配：(\d+)/(\d+)（(\d+)/(\d+) 项；匹配：(.*)）",
      lambda m: f"Confirmed skills match: {m[1]}/{m[2]} ({m[3]} of {m[4]} skills; matched: {'none' if m[5] == '无' else m[5]})"),
     (r"地点匹配：(\d+)/(\d+)（(.+?)）", lambda m: f"Location match: {m[1]}/{m[2]} ({_LOCATION_NOTES_EN.get(m[3], m[3])})"),
-    (r"经验/级别匹配：(\d+)/(\d+)（要求至少 (\d+) 年经验，需核实）",
-     r"Experience / level match: \1/\2 (asks for at least \3 years; please check)"),
+    (r"经验/级别匹配：(\d+)/(\d+)（要求至少 (\d+) 年经验）",
+     r"Experience / level match: \1/\2 (asks for at least \3 years)"),
+    (r"经验/级别匹配：(\d+)/(\d+)（要求 (\d+)–(\d+) 年经验）",
+     r"Experience / level match: \1/\2 (asks for \3–\4 years)"),
     (r"经验/级别匹配：(\d+)/(\d+)（(.+?)）",
      lambda m: f"Experience / level match: {m[1]}/{m[2]} ({_EXPERIENCE_NOTES_EN.get(m[3], m[3])})"),
     (r"薪酬匹配：(\d+)/(\d+)（目标 SGD (\S+?)；未知，不给薪酬分）",

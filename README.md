@@ -92,7 +92,7 @@ uv run --locked --offline --no-cache python -m pytest -q
 
 以下问题是测试中实际发现的，尚未解决：
 
-- **经验年限的显示和打分**：岗位写「Experience: 02-05 year(s)」时，评分明细显示「0–2 年」并给满分；「At least 3 to 5 years」被读成至少 5 年。程序也不会核对求职者本人的工作年限。
+- **不核对求职者本人的工作年限**：经验分只看岗位要求的最低年限，不会把它和简历里的工作时间对比。
 - **薪资和签证几乎都未知**：缓存的 2194 个 Careers@Gov 岗位中，只有 2 个写明了月薪，按薪资筛选基本用不上，签证担保同样标为「需要核实」。
 - **技能识别靠关键词**：换一种说法的经历（例如 "Built web apps… deployed them on the cloud"）可能一个技能都识别不出来。
 - **润色偏保守**：夸大检查有时会把意思相同的改写判为夸大（例如 "Built" 改成 "Developed"），这类句子会保留原句。
@@ -128,7 +128,7 @@ heuristic score (role-title match 40%, confirmed skill evidence 35%, location
 senior roles are excluded when the target is junior/graduate. Close titles get part
 of the role points (for example DevOps Engineer earns 75% for a Cloud Engineer
 target). Senior, Lead, Principal and similar titles earn 75% of the role points and
-no experience points. Skill evidence is divided by at least 6, so a job that lists
+no experience points. Experience points follow the minimum years the job asks for: both the feed's own field (for example `Experience: 02-05 year(s)`) and phrases such as "3 to 5 years" or "3+ years" in the text are read, and the higher minimum is used, because the two sometimes disagree; 0–1 years or entry level earns 10, 2 years 7, 3 years 4, 4 or more 2, and no stated years a neutral 5. The score breakdown shows the range. Skill evidence is divided by at least 6, so a job that lists
 only one recognised skill cannot earn full skill points. It is a ranking aid, not a probability of being hired.
 Unknown salary and visa sponsorship remain in `unknown_fields`; if a minimum
 salary or sponsorship need cannot be verified, that uncertainty is also stated

@@ -373,15 +373,61 @@ _NOT_A_HANDS_ON_ROLE = re.compile(
 SENIOR_ROLE_FACTOR = .75
 
 
-def _minimum_years(description: str) -> int | None:
-    # Inspect individual clauses, ignoring explicitly optional experience.
-    values = []
+# The Careers@Gov feed's own experience field, which job_sources adds to the description
+# as a line such as "Experience: 02-05 year(s)" or "Experience: Entry level".
+_FEED_EXPERIENCE = re.compile(
+    r"^experience:\s*(?:(\d{1,2})\s*[-–—]\s*(\d{1,2})\s*years?\b|(?:>|more than)?\s*(\d{1,2})\s*\+?\s*years?\b|(entry level))",
+    re.I | re.M,
+)
+# "3 years", "3+ years", "3-5 years" and "3 to 5 years" in the job description text.
+_YEARS = r"(\d{1,2})\s*(?:(\+)|(?:[-–—]|\s+to\s+)\s*(\d{1,2})\+?)?\s*years?"
+_TEXT_EXPERIENCE = re.compile(
+    rf"\b{_YEARS}\b(?:\s+of)?(?:\s+(?:relevant|professional|working|work|prior|hands.on|post.qualification))*\s+experience\b"
+    rf"|\bexperience:\s*{_YEARS}\b"
+)
+
+
+def _experience_range(description: str) -> tuple[int, int | None] | None:
+    """Minimum and maximum years a job asks for (maximum None when open-ended), or None.
+
+    Both the feed's own field and the text are read; the text clause by clause, skipping
+    optional experience. When they disagree the higher minimum wins, because telling an
+    entry-level candidate they qualify when the posting says otherwise is the worse error.
+    """
+    feed_match = _FEED_EXPERIENCE.search(description)
+    feed: tuple[int, int | None] | None = None
+    if feed_match:
+        if feed_match[4]:
+            feed = (0, 0)
+        elif feed_match[1]:
+            feed = (int(feed_match[1]), int(feed_match[2]))
+        else:
+            feed = (int(feed_match[3]), None)
+    text: tuple[int, int | None] | None = None
     for clause in re.split(r"[\n;.!?]+", description.casefold()):
         if re.search(r"\b(?:preferred|advantage|nice.to.have|good.to.have|desirable|up to)\b", clause):
             continue
-        for m in re.finditer(r"\b(\d{1,2})\s*(?:\+|[-–—]\s*\d{1,2})?\s*years?\b(?:\s+of)?(?:\s+(?:relevant|professional|working|work|prior|hands.on|post.qualification))*\s+experience\b|\bexperience:\s*(\d{1,2})\s*(?:\+|[-–—]\s*\d{1,2})?\s*years?\b", clause):
-            values.append(int(m.group(1) or m.group(2)))
-    return max(values) if values else None
+        for m in _TEXT_EXPERIENCE.finditer(clause):
+            low, high = m[1] or m[4], m[3] or m[6]
+            span = (int(low), int(high) if high else None)
+            if text is None or span[0] > text[0]:
+                text = span
+    if feed is None or (text is not None and text[0] > feed[0]):
+        return text
+    return feed
+
+
+def _minimum_years(description: str) -> int | None:
+    span = _experience_range(description)
+    return span[0] if span else None
+
+
+def _experience_label(low: int, high: int | None) -> str:
+    if high == 0:
+        return "初级岗位，不要求经验"
+    if high is None:
+        return f"要求至少 {low} 年经验"
+    return f"要求 {low}–{high} 年经验"
 
 
 def _requirement_skills(description: str) -> tuple[set[str], set[str]]:
@@ -404,9 +450,11 @@ def _experience_fit(role: str, title: str, description: str) -> tuple[int, str]:
     # The agent is for entry-level candidates, so a senior title earns no level points.
     if _SENIOR_TITLE.search(_norm(title)):
         return 0, SENIOR_TITLE_NOTE
-    years = _minimum_years(description)
-    if years is not None:
-        return (10, "明确要求 0–2 年经验") if years <= 2 else (5, f"要求至少 {years} 年经验，需核实")
+    span = _experience_range(description)
+    if span is not None:
+        # Graded by the minimum: a fresh graduate meets 0-1 years, and each extra year lowers the fit.
+        low = span[0]
+        return (10 if low <= 1 else 7 if low == 2 else 4 if low == 3 else 2), _experience_label(*span)
     if re.search(r"\b(?:entry.level|fresh graduates?|no experience required|junior|graduate)\b", f"{title} {description}", re.I):
         return 10, "初级或应届岗位信号"
     return 5, "未找到明确经验年限，按中性分处理"
