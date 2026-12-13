@@ -5,6 +5,9 @@ splits that text into facts: with a language model when one is configured, and
 line by line otherwise, so a clean checkout without a key still works. Every
 fact keeps a quote from the resume; a model answer whose quote is not in the
 resume is dropped, so later materials never cite text the user did not write.
+A model summary that changes what the quote says (drops "helped" or "basic", adds
+"proficient" or a number, or adds several new words) is replaced by the quote itself,
+because later steps build CV lines from the summary.
 """
 
 import io
@@ -13,6 +16,7 @@ from dataclasses import dataclass
 
 from .contracts import AdapterError, CandidateFact
 from .llm import LLMClient
+from .polishing import _keeps_limits
 
 MAX_FILE_BYTES = 10 * 1024 * 1024
 MAX_FACTS = 20
@@ -95,8 +99,46 @@ SYSTEM_PROMPT = (
     'Return JSON: {"facts": [{"text": "...", "source_excerpt": "..."}]}. '
     "text: one sentence that summarises a single experience, in the resume's language. "
     "source_excerpt: the supporting words copied exactly from the resume, character for character. "
+    "Keep the resume's own wording in text: keep limiting words such as helped, assisted, basic, "
+    "about, coursework and class project, and never add proficiency words such as proficient, "
+    "skilled, experienced or advanced. "
     f"Do not add anything the resume does not say. At most {MAX_FACTS} facts."
 )
+
+# Words that claim a level or a role the resume has to state itself.
+_STRENGTH = re.compile(
+    r"\b(?:proficien\w*|skilled|experienced|expert\w*|advanced|strong|extensive|fluent|master(?:y|ed)"
+    r"|led|lead|managed|spearheaded|owned|senior)\b",
+    re.I,
+)
+# Neutral verbs a one-sentence summary may add without changing the claim.
+_NEUTRAL = {
+    "completed", "conducted", "used", "using", "utilized", "utilised", "worked", "studied",
+    "earned", "obtained", "holds", "pursued", "pursuing", "performed", "participated", "involved",
+    "including", "include", "includes", "various", "during", "within", "through", "across",
+}
+MAX_NEW_WORDS = 2
+
+
+def _stems(text: str) -> set[str]:
+    return {w[:5] for w in re.findall(r"[a-z]{4,}", text.casefold())}
+
+
+def _faithful(summary: str, excerpt: str) -> bool:
+    """True if the summary says no more than its quote: same limits, no new numbers or levels."""
+    if not _keeps_limits(excerpt, summary):
+        return False
+    if set(re.findall(r"\d+", summary)) - set(re.findall(r"\d+", excerpt)):
+        return False
+    quoted = excerpt.casefold()
+    if any(word.casefold() not in quoted for word in _STRENGTH.findall(summary)):
+        return False
+    new = _stems(summary) - _stems(excerpt) - {w[:5] for w in _NEUTRAL}
+    return len(new) <= MAX_NEW_WORDS
+
+
+def _quote_as_fact(excerpt: str) -> str:
+    return re.sub(r"^[-•*·▪●\s]+", "", excerpt).strip()
 
 
 def _normalise(text: str) -> str:
@@ -140,5 +182,6 @@ def _checked_facts(data: dict, resume: str) -> tuple[CandidateFact, ...]:
         summary = " ".join(summary.split())
         excerpt = " ".join(excerpt.split())
         if summary and excerpt and _normalise(excerpt) in haystack:
-            facts.append(CandidateFact(f"F{len(facts) + 1:02d}", summary, excerpt))
+            text = summary if _faithful(summary, excerpt) else _quote_as_fact(excerpt)
+            facts.append(CandidateFact(f"F{len(facts) + 1:02d}", text or summary, excerpt))
     return tuple(facts)
