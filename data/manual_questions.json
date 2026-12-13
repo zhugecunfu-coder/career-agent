@@ -105,7 +105,7 @@
       "company": "JPMorganChase",
       "role": "Data Analyst",
       "platform": "Glassdoor (JPMorganChase Data Analyst Interview Questions)",
-      "url": "https://www.glassdoor.com/Interview/JPMorganChase-Data-Analyst-Interview-Questions-EI_IE5224839.0,13_KO14,26.htm",
+      "url": "https://www.glassdoor.sg/Interview/JPMorganChase-Interview-E5224839-RVW99410967.htm",
       "reference_points": [
         "Frame as a binary classification problem: spam vs. not spam.",
         "Discuss feature engineering (sender reputation, keyword frequency, email metadata).",
@@ -119,7 +119,7 @@
       "company": "JPMorganChase",
       "role": "Data Analyst",
       "platform": "Glassdoor (JPMorganChase Data Analyst Interview Questions)",
-      "url": "https://www.glassdoor.com/Interview/JPMorganChase-Data-Analyst-Interview-Questions-EI_IE5224839.0,13_KO14,26.htm",
+      "url": "https://www.glassdoor.sg/Interview/JPMorganChase-Interview-E5224839-RVW101592664.htm",
       "reference_points": [
         "Use STAR format.",
         "Highlight the pressure source (deadline, ambiguity, stakeholder conflict).",
@@ -132,7 +132,7 @@
       "company": "JPMorganChase",
       "role": "Data Analyst",
       "platform": "Glassdoor (J.P. Morgan Data Analyst Interview Questions)",
-      "url": "https://www.glassdoor.com/Interview/J-P-Morgan-Data-Analyst-Interview-Questions-EI_IE145.0,10_KO11,23.htm",
+      "url": "https://www.glassdoor.sg/Interview/J-P-Morgan-Interview-E145-RVW92135523.htm",
       "reference_points": [
         "Show structured thinking: risk tolerance, time horizon, diversification.",
         "Mention asset classes (equities, bonds, cash, alternatives).",
@@ -140,12 +140,12 @@
       ]
     },
     {
-      "text": "Why JPMorgan?",
+      "text": "What interests you to apply to JP morgan?",
       "dimension": "motivational",
       "company": "JPMorganChase",
       "role": "Data Analyst",
       "platform": "Glassdoor (JPMorganChase Data Analyst Interview Questions)",
-      "url": "https://www.glassdoor.com/Interview/JPMorganChase-Data-Analyst-Interview-Questions-EI_IE5224839.0,13_KO14,26.htm",
+      "url": "https://www.glassdoor.sg/Interview/JPMorganChase-Interview-E5224839-RVW85673628.htm",
       "reference_points": [
         "Mention specific aspects of JPMorgan's data culture, scale, or recent initiatives.",
         "Connect your background to the firm's needs.",
@@ -158,7 +158,7 @@
       "company": "Voodoo",
       "role": "Senior Data Analyst",
       "platform": "Glassdoor (Voodoo Senior Data Analyst Interview Questions)",
-      "url": "https://www.glassdoor.com/Interview/Voodoo-Senior-Data-Analyst-Interview-Questions-EI_IE1889746.0,6_KO7,26.htm",
+      "url": "https://www.glassdoor.sg/Interview/Voodoo-Interview-E1889746-RVW100814565.htm",
       "reference_points": [
         "Describe a concrete ETL pipeline you built or maintained.",
         "Name tools (Airflow, dbt, custom scripts) and data volume.",
@@ -171,7 +171,7 @@
       "company": "Voodoo",
       "role": "Senior Data Analyst",
       "platform": "Glassdoor (Voodoo Senior Data Analyst Interview Questions)",
-      "url": "https://www.glassdoor.com/Interview/Voodoo-Senior-Data-Analyst-Interview-Questions-EI_IE1889746.0,6_KO7,26.htm",
+      "url": "https://www.glassdoor.sg/Interview/Voodoo-Interview-E1889746-RVW97284483.htm",
       "reference_points": [
         "Address the skew: ensure the high-value segment is properly represented in both arms.",
         "Consider stratified randomization or separate analysis for the whale segment.",
@@ -185,7 +185,7 @@
       "company": "Voodoo",
       "role": "Senior Data Analyst",
       "platform": "Glassdoor (Voodoo Senior Data Analyst Interview Questions)",
-      "url": "https://www.glassdoor.com/Interview/Voodoo-Senior-Data-Analyst-Interview-Questions-EI_IE1889746.0,6_KO7,26.htm",
+      "url": "https://www.glassdoor.sg/Interview/Voodoo-Interview-E1889746-RVW94075837.htm",
       "reference_points": [
         "Pick a project that aligns with Voodoo's monetization or user acquisition focus.",
         "Explain why it matters to the business.",
@@ -198,7 +198,7 @@
       "company": "Pluto TV",
       "role": "BI Data Analyst",
       "platform": "Glassdoor BI Analyst Aggregate Page (Candidate specified 'Interviewed at Pluto TV')",
-      "url": "https://www.glassdoor.sg/Interview/bi-analyst-interview-questions-SRCH_KO0,10.htm",
+      "url": "https://www.glassdoor.sg/Interview/Pluto-TV-Interview-E1172951-RVW30197639.htm",
       "reference_points": [
         "Children's Online Privacy Protection Act (COPPA)",
         "Regulates the collection of personal information from children under 13 in the US",
@@ -211,7 +211,7 @@
       "company": "Pluto TV",
       "role": "BI Data Analyst",
       "platform": "Glassdoor BI Analyst Aggregate Page (Candidate specified 'Interviewed at Pluto TV')",
-      "url": "https://www.glassdoor.sg/Interview/bi-analyst-interview-questions-SRCH_KO0,10.htm",
+      "url": "https://www.glassdoor.sg/Interview/Pluto-TV-Interview-E1172951-RVW30197639.htm",
       "reference_points": [
         "UUID: Universally Unique Identifier for unique tracking",
         "IDFA: Identifier for Advertisers (Apple's device tracking identifier)",
@@ -224,7 +224,7 @@
       "company": "Pluto TV",
       "role": "BI Data Analyst",
       "platform": "Glassdoor BI Analyst Aggregate Page (Candidate specified 'Interviewed at Pluto TV')",
-      "url": "https://www.glassdoor.sg/Interview/bi-analyst-interview-questions-SRCH_KO0,10.htm",
+      "url": "https://www.glassdoor.sg/Interview/Pluto-TV-Interview-E1172951-RVW30197639.htm",
       "reference_points": [
         "A range of values derived from sample data that likely contains the true population parameter",
         "Typically calculated with a specified confidence level (e.g., 95%)",
@@ -237,7 +237,7 @@
       "company": "Pluto TV",
       "role": "BI Data Analyst",
       "platform": "Glassdoor BI Analyst Aggregate Page (Candidate specified 'Interviewed at Pluto TV')",
-      "url": "https://www.glassdoor.sg/Interview/bi-analyst-interview-questions-SRCH_KO0,10.htm",
+      "url": "https://www.glassdoor.sg/Interview/Pluto-TV-Interview-E1172951-RVW30197639.htm",
       "reference_points": [
         "Statistical hypothesis test used to compare the means of two groups",
         "Determines if differences between groups are statistically significant",
@@ -250,7 +250,7 @@
       "company": "Pluto TV",
       "role": "BI Data Analyst",
       "platform": "Glassdoor BI Analyst Aggregate Page (Candidate specified 'Interviewed at Pluto TV')",
-      "url": "https://www.glassdoor.sg/Interview/bi-analyst-interview-questions-SRCH_KO0,10.htm",
+      "url": "https://www.glassdoor.sg/Interview/Pluto-TV-Interview-E1172951-RVW30197639.htm",
       "reference_points": [
         "Requires explaining the logic of a given SQL query",
         "Tests understanding of joins, aggregations, window functions, or subqueries",
@@ -263,7 +263,7 @@
       "company": "Pluto TV",
       "role": "BI Data Analyst",
       "platform": "Glassdoor BI Analyst Aggregate Page (Candidate specified 'Interviewed at Pluto TV')",
-      "url": "https://www.glassdoor.sg/Interview/bi-analyst-interview-questions-SRCH_KO0,10.htm",
+      "url": "https://www.glassdoor.sg/Interview/Pluto-TV-Interview-E1172951-RVW30197639.htm",
       "reference_points": [
         "Use STAR method (Situation, Task, Action, Result)",
         "Focus on accountability, transparent communication, and lessons learned",
@@ -276,7 +276,7 @@
       "company": "Wayfair",
       "role": "Business Intelligence Analyst",
       "platform": "Glassdoor Broomfield BI Analyst Interview Page",
-      "url": "https://www.glassdoor.com/Interview/Broomfield-BI-Analyst-Interview-Questions-EI_IE10924.0,10_IC1154722_KO11,21.htm",
+      "url": "https://www.glassdoor.sg/Interview/Wayfair-Interview-E134525-RVW5418965.htm",
       "reference_points": [
         "Calculate baseline profit: 50,000 * 0.5% * $250 * 27%",
         "Account for 10% discount reducing per-unit profit to $250 * 90% * 27%",
@@ -284,40 +284,50 @@
       ]
     },
     {
-      "text": "Describe the different parts of an SQL statement",
+      "text": "Given the fact that revenue will not increase or even decrease a little bit, but with a higher percentage of email registration, will you say this is acceptable?",
       "dimension": "technical",
       "company": "Wayfair",
       "role": "Business Intelligence Analyst",
       "platform": "Glassdoor Broomfield BI Analyst Interview Page",
-      "url": "https://www.glassdoor.com/Interview/Broomfield-BI-Analyst-Interview-Questions-EI_IE10924.0,10_IC1154722_KO11,21.htm",
+      "url": "https://www.glassdoor.sg/Interview/Wayfair-Interview-E134525-RVW18897979.htm",
       "reference_points": [
-        "Clauses: SELECT, FROM, WHERE, GROUP BY, HAVING, ORDER BY",
-        "Explain execution order: FROM → WHERE → GROUP BY → HAVING → SELECT → ORDER BY"
+        "Clarify the trade-off: revenue vs. email registration as a leading indicator",
+        "Define acceptance criteria: is email registration a proxy for future revenue or retention?",
+        "Quantify the impact: how much revenue decline vs. how much registration lift, and over what period",
+        "Segment the analysis: new vs. existing customers, channel-level effects",
+        "Recommend a test or guardrail: set a threshold and monitor downstream conversion and LTV"
       ]
     },
     {
-      "text": "What is a clustered/non-clustered index?",
-      "dimension": "technical",
+      "text": "How would you react if a stakeholder would give you too many tasks, so that you could not finish them in time and there was no way to negotiate?",
+      "dimension": "behavioral",
       "company": "Wayfair",
       "role": "Business Intelligence Analyst",
       "platform": "Glassdoor Broomfield BI Analyst Interview Page",
-      "url": "https://www.glassdoor.com/Interview/Broomfield-BI-Analyst-Interview-Questions-EI_IE10924.0,10_IC1154722_KO11,21.htm",
+      "url": "https://www.glassdoor.sg/Interview/Wayfair-Interview-E134525-RVW24305936.htm",
       "reference_points": [
-        "Clustered index defines physical storage order of table rows; only one per table",
-        "Non-clustered index is a separate structure with pointers to data rows; multiple allowed",
-        "Trade-off: faster reads vs additional storage and write overhead"
+        "Stay calm and avoid committing to an unrealistic timeline",
+        "Prioritise explicitly: rank tasks by business impact and deadline, and confirm the order with the stakeholder",
+        "Communicate early: flag the capacity gap and the risk of delay before it becomes a missed deadline",
+        "Offer options within constraints: agree a minimum viable deliverable, phased delivery, or temporary deprioritisation of lower-value work",
+        "Document the trade-off and escalate transparently if priorities conflict",
+        "Protect quality: avoid silent overwork that risks errors, and follow up with a retrospective on workload planning"
       ]
     },
     {
-      "text": "Difference between inner join and outer join?",
+      "text": "Wayfair is going to send 2 different catalogs to their customers. One of the catalogs costs 50 cents to make and is 50 pages long. The conversion rate for the catalog is 5% and each customer brings in 315 dollars. The second catalog costs 95 cents to make, is 100 pages long and each customer brings in 300 dollars from it. The profit margin is 30%. What should the conversion rate for the second catalog be to make at least the same amount of profit as the first one?",
       "dimension": "technical",
       "company": "Wayfair",
       "role": "Business Intelligence Analyst",
-      "platform": "Glassdoor Broomfield BI Analyst Interview Page",
-      "url": "https://www.glassdoor.com/Interview/Broomfield-BI-Analyst-Interview-Questions-EI_IE10924.0,10_IC1154722_KO11,21.htm",
+      "platform": "Glassdoor Business Intelligence Analyst Interview Questions Page",
+      "url": "https://www.glassdoor.sg/Interview/Wayfair-Interview-E134525-RVW9774969.htm",
       "reference_points": [
-        "Inner join returns only rows with matching keys in both tables",
-        "Outer join returns all rows from one or both tables, filling unmatched columns with NULL"
+        "Use a common denominator: profit per 100 catalogs sent, not per converted customer",
+        "Catalog 1: 5 conversions × $315 = $1,575 revenue; × 30% margin = $472.50 gross profit; minus 100 × $0.50 = $50 catalog cost → $422.50 net profit per 100 sent",
+        "Catalog 2: let conversion rate be x; revenue = 100x × $300 = $30,000x; × 30% = $9,000x gross profit; minus 100 × $0.95 = $95 catalog cost → $9,000x − $95",
+        "Set inequality: $9,000x − $95 ≥ $422.50 → $9,000x ≥ $517.50 → x ≥ 0.0575",
+        "Answer: the second catalog needs a conversion rate of at least ~5.75% (about 5.8%)",
+        "Key traps: compare per recipient rather than per customer; deduct catalog production cost; apply the 30% margin to revenue, not to cost"
       ]
     },
     {
